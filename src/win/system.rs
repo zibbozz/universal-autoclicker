@@ -10,12 +10,29 @@ use windows_sys::Win32::System::Threading::{
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyNameTextW, MAPVK_VK_TO_VSC_EX, MapVirtualKeyW,
 };
+use windows_sys::Win32::UI::Input::{RAWINPUTDEVICE, RIDEV_REMOVE, RegisterRawInputDevices};
 use windows_sys::Win32::UI::Shell::{
     NIF_INFO, NIIF_USER, NIM_MODIFY, NOTIFYICONDATAW, Shell_NotifyIconW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 use crate::model::{KeyStroke, Point};
+
+/// winit asks for raw keyboard input. Windows then skips the low-level keyboard
+/// hook of this process while one of its own windows has the focus, so key
+/// fields would never hear anything. Nothing here reads raw input.
+pub fn release_raw_keyboard() {
+    let keyboard = RAWINPUTDEVICE {
+        // Generic desktop page, keyboard.
+        usUsagePage: 1,
+        usUsage: 6,
+        dwFlags: RIDEV_REMOVE,
+        hwndTarget: std::ptr::null_mut(),
+    };
+    unsafe {
+        RegisterRawInputDevices(&keyboard, 1, size_of::<RAWINPUTDEVICE>() as u32);
+    }
+}
 
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain([0]).collect()

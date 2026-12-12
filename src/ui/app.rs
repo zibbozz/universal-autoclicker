@@ -195,6 +195,8 @@ impl App {
     pub fn new(cc: &eframe::CreationContext<'_>, instance: system::Instance) -> Self {
         let ctx = cc.egui_ctx.clone();
         theme::install(&ctx);
+        // The event loop exists by now, so this undoes its registration.
+        system::release_raw_keyboard();
 
         let (tx, rx) = channel();
         install_handlers(&ctx, &tx, instance);
