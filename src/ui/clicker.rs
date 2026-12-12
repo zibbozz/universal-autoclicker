@@ -150,6 +150,8 @@ impl App {
                                 .color(palette(ui).red);
                         if ui.button(delete).clicked() {
                             let profile = self.settings.profiles.remove(active);
+                            // Another list may now sit at the same index.
+                            self.marked_positions.clear();
                             self.settings.active_profile =
                                 active.min(self.settings.profiles.len() - 1);
                             let text = if self.german {

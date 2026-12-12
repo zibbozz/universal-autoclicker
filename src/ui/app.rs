@@ -336,6 +336,8 @@ impl App {
     }
 
     pub fn apply_undo(&mut self, undo: Undo) {
+        // Restored entries move the others, so marks would point at wrong rows.
+        self.marked_positions.clear();
         match undo {
             Undo::Actions(id, actions) => {
                 if let Some(m) = self.macro_mut(id) {
