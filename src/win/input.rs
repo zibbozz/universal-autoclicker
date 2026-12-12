@@ -12,7 +12,11 @@ fn send(inputs: &[INPUT]) {
     if !inputs.is_empty() {
         // Fails silently when the foreground window is elevated and we are not (UIPI).
         unsafe {
-            SendInput(inputs.len() as u32, inputs.as_ptr(), size_of::<INPUT>() as i32);
+            SendInput(
+                inputs.len() as u32,
+                inputs.as_ptr(),
+                size_of::<INPUT>() as i32,
+            );
         }
     }
 }
@@ -78,10 +82,16 @@ pub fn mouse_button(button: MouseButton, down: bool) {
 
 pub fn scroll(vertical: i32, horizontal: i32) {
     if vertical != 0 {
-        send(&[mouse_input(MOUSEEVENTF_WHEEL, vertical.saturating_mul(WHEEL_NOTCH))]);
+        send(&[mouse_input(
+            MOUSEEVENTF_WHEEL,
+            vertical.saturating_mul(WHEEL_NOTCH),
+        )]);
     }
     if horizontal != 0 {
-        send(&[mouse_input(MOUSEEVENTF_HWHEEL, horizontal.saturating_mul(WHEEL_NOTCH))]);
+        send(&[mouse_input(
+            MOUSEEVENTF_HWHEEL,
+            horizontal.saturating_mul(WHEEL_NOTCH),
+        )]);
     }
 }
 

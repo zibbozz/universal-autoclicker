@@ -1,0 +1,527 @@
+//! The clicker view: profile, input, interval, positions, start and end.
+
+use eframe::egui::{self, Align, Align2, Layout, Stroke, Ui, vec2};
+use egui_phosphor::regular as icons;
+
+use super::app::{App, KeyField, PickTarget, Undo};
+use super::theme::{self, palette};
+use super::widgets::{self, form_row, hint, segmented};
+use crate::engine::JobId;
+use crate::model::{ClickerConfig, KeyStroke, Limit, MouseButton, Profile, Target};
+use crate::win::system;
+
+const BUTTONS: [MouseButton; 5] = [
+    MouseButton::Left,
+    MouseButton::Right,
+    MouseButton::Middle,
+    MouseButton::X1,
+    MouseButton::X2,
+];
+const DAY_MS: u64 = 86_400_000;
+
+impl App {
+    pub fn button_labels(&self) -> [&'static str; 5] {
+        [
+            self.t("Links", "Left"),
+            self.t("Rechts", "Right"),
+            self.t("Mitte", "Middle"),
+            self.t("Seitentaste 1 (Zurück)", "Side button 1 (Back)"),
+            self.t("Seitentaste 2 (Vor)", "Side button 2 (Forward)"),
+        ]
+    }
+
+    pub fn clicker_view(&mut self, ui: &mut Ui) {
+        egui::ScrollArea::vertical()
+            .id_salt("clicker")
+            .auto_shrink(false)
+            .show(ui, |ui| {
+                ui.set_max_width(ui.available_width().min(720.0));
+                ui.add_space(16.0);
+                let locked = self.busy();
+                self.profile_row(ui, locked);
+                let index = self.settings.active_profile;
+                let mut c = self.settings.profiles[index].clicker.clone();
+                let before = c.clone();
+
+                ui.add_space(16.0);
+                ui.horizontal(|ui| {
+                    ui.label(
+                        egui::RichText::new(self.t("Aktion", "Action")).font(theme::semibold(13.0)),
+                    );
+                    if locked {
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            let why = if self.recording().is_some() {
+                                self.t("Während der Aufnahme gesperrt.", "Locked while recording.")
+                            } else {
+                                self.t("Während des Laufs gesperrt.", "Locked while running.")
+                            };
+                            hint(ui, why);
+                        });
+                    }
+                });
+                ui.add_enabled_ui(!locked, |ui| {
+                    self.input_section(ui, &mut c);
+                    self.interval_section(ui, &mut c);
+                });
+                self.position_section(ui, &mut c, locked);
+                ui.add_enabled_ui(!locked, |ui| self.limit_section(ui, &mut c));
+                ui.add_space(24.0);
+
+                // A key capture or undo may have changed the profile meanwhile.
+                if c != before && self.settings.profiles[index].clicker == before {
+                    self.settings.profiles[index].clicker = c;
+                }
+            });
+    }
+
+    fn profile_row(&mut self, ui: &mut Ui, locked: bool) {
+        let active = self.settings.active_profile;
+        ui.add_enabled_ui(!locked, |ui| {
+            form_row(ui, self.t("Profil", "Profile"), |ui| {
+                let width = (ui.available_width() - 36.0).min(240.0);
+                if let Some(mut name) = self.profile_rename.take() {
+                    let response = ui.add_sized(
+                        [width, 28.0],
+                        egui::TextEdit::singleline(&mut name)
+                            .char_limit(40)
+                            .align(Align2::LEFT_CENTER),
+                    );
+                    let cancelled = ui.input(|i| i.key_pressed(egui::Key::Escape));
+                    if response.lost_focus() {
+                        let name = name.trim();
+                        if !cancelled && !name.is_empty() {
+                            self.settings.profiles[active].name =
+                                self.unique_profile(name, Some(active));
+                        }
+                    } else {
+                        response.request_focus();
+                        self.profile_rename = Some(name);
+                    }
+                } else {
+                    let names: Vec<String> = self
+                        .settings
+                        .profiles
+                        .iter()
+                        .map(|p| p.name.clone())
+                        .collect();
+                    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+                    let mut selected = active;
+                    if widgets::dropdown(ui, "profile", width, &names, &mut selected) {
+                        self.settings.active_profile = selected;
+                        self.note = None;
+                    }
+                }
+                let more = widgets::icon_button(
+                    ui,
+                    icons::DOTS_THREE,
+                    self.t("Profil verwalten", "Manage profile"),
+                );
+                egui::Popup::menu(&more).show(|ui| {
+                    ui.set_min_width(200.0);
+                    if ui.button(self.t("Neues Profil", "New profile")).clicked() {
+                        let name = self.unique_profile(self.t("Profil", "Profile"), None);
+                        self.add_profile(Profile {
+                            name,
+                            clicker: ClickerConfig::default(),
+                        });
+                    }
+                    if ui.button(self.t("Duplizieren", "Duplicate")).clicked() {
+                        let mut copy = self.settings.profiles[active].clone();
+                        let name = format!("{} ({})", copy.name, self.t("Kopie", "copy"));
+                        copy.name = self.unique_profile(&name, None);
+                        self.add_profile(copy);
+                    }
+                    if ui.button(self.t("Umbenennen", "Rename")).clicked() {
+                        self.profile_rename = Some(self.settings.profiles[active].name.clone());
+                    }
+                    if ui
+                        .button(self.t("Auf Standardwerte zurücksetzen", "Reset to defaults"))
+                        .clicked()
+                    {
+                        let old = std::mem::take(&mut self.settings.profiles[active].clicker);
+                        let text = self.t("Profil zurückgesetzt", "Profile reset");
+                        self.show_toast(text.into(), Some(Undo::Clicker(active, Box::new(old))));
+                    }
+                    if self.settings.profiles.len() > 1 {
+                        ui.separator();
+                        let delete =
+                            egui::RichText::new(self.t("Profil löschen", "Delete profile"))
+                                .color(palette(ui).red);
+                        if ui.button(delete).clicked() {
+                            let profile = self.settings.profiles.remove(active);
+                            self.settings.active_profile =
+                                active.min(self.settings.profiles.len() - 1);
+                            let text = if self.german {
+                                format!("Profil „{}“ gelöscht", profile.name)
+                            } else {
+                                format!("Profile “{}” deleted", profile.name)
+                            };
+                            self.show_toast(text, Some(Undo::Profile(active, Box::new(profile))));
+                        }
+                    }
+                });
+            });
+        });
+    }
+
+    fn add_profile(&mut self, profile: Profile) {
+        self.settings.profiles.push(profile);
+        self.settings.active_profile = self.settings.profiles.len() - 1;
+    }
+
+    fn unique_profile(&self, wanted: &str, keep: Option<usize>) -> String {
+        let taken = |name: &str| {
+            self.settings
+                .profiles
+                .iter()
+                .enumerate()
+                .any(|(i, p)| Some(i) != keep && p.name == name)
+        };
+        if !taken(wanted) {
+            return wanted.to_owned();
+        }
+        (2..)
+            .map(|n| format!("{wanted} ({n})"))
+            .find(|n| !taken(n))
+            .unwrap_or_default()
+    }
+
+    fn input_section(&mut self, ui: &mut Ui, c: &mut ClickerConfig) {
+        let mut kind = usize::from(matches!(c.target, Target::Key(_)));
+        form_row(ui, self.t("Eingabe", "Input"), |ui| {
+            let labels = [self.t("Maus", "Mouse"), self.t("Tastatur", "Keyboard")];
+            if segmented(ui, "input", &labels, &mut kind) {
+                c.target = if kind == 0 {
+                    Target::Mouse(MouseButton::Left)
+                } else {
+                    Target::Key(KeyStroke::default())
+                };
+            }
+        });
+        match c.target {
+            Target::Mouse(button) => {
+                let mut selected = BUTTONS.iter().position(|b| *b == button).unwrap_or(0);
+                form_row(ui, self.t("Maustaste", "Mouse button"), |ui| {
+                    if widgets::dropdown(ui, "button", 216.0, &self.button_labels(), &mut selected)
+                    {
+                        c.target = Target::Mouse(BUTTONS[selected]);
+                    }
+                });
+            }
+            Target::Key(key) => {
+                form_row(ui, self.t("Taste", "Key"), |ui| {
+                    let placeholder = self.t("Taste wählen …", "Choose a key …");
+                    if self.key_field(ui, KeyField::ClickerKey, key, placeholder, true) {
+                        c.target = Target::Key(KeyStroke::default());
+                    }
+                });
+                self.field_note_for(ui, KeyField::ClickerKey);
+            }
+        }
+        let mut double = usize::from(c.double);
+        form_row(ui, self.t("Klickart", "Click type"), |ui| {
+            let labels = [self.t("Einfach", "Single"), self.t("Doppelt", "Double")];
+            if segmented(ui, "double", &labels, &mut double) {
+                c.double = double == 1;
+            }
+        });
+    }
+
+    fn interval_section(&mut self, ui: &mut Ui, c: &mut ClickerConfig) {
+        widgets::section(ui, self.t("Intervall", "Interval"));
+        form_row(ui, self.t("Alle", "Every"), |ui| {
+            time_field(ui, "interval", &mut c.interval_ms, 1, DAY_MS);
+            let per_second = 1000.0 / c.interval_ms.max(1) as f64;
+            let rate = if per_second >= 1.0 {
+                format!(
+                    "{} {}",
+                    number_text(per_second, self.german),
+                    self.t("pro Sekunde", "per second")
+                )
+            } else {
+                format!(
+                    "{} {}",
+                    number_text(per_second * 60.0, self.german),
+                    self.t("pro Minute", "per minute")
+                )
+            };
+            hint(ui, &rate);
+        });
+        if c.interval_ms < 10 {
+            hint(
+                ui,
+                self.t(
+                    "Unter 10 ms reagieren manche Programme nicht mehr zuverlässig.",
+                    "Below 10 ms some programs stop responding reliably.",
+                ),
+            );
+        }
+        form_row(ui, self.t("Zufall ±", "Random ±"), |ui| {
+            let max = c.interval_ms.saturating_sub(1);
+            widgets::number_u64(ui, "jitter", &mut c.jitter_ms, 0, DAY_MS, 72.0);
+            c.jitter_ms = c.jitter_ms.min(max);
+            ui.label("ms");
+            if c.jitter_ms > 0 {
+                hint(
+                    ui,
+                    &format!(
+                        "{}–{} ms",
+                        c.interval_ms - c.jitter_ms,
+                        c.interval_ms + c.jitter_ms
+                    ),
+                );
+            }
+        });
+    }
+
+    fn position_section(&mut self, ui: &mut Ui, c: &mut ClickerConfig, locked: bool) {
+        widgets::section(ui, self.t("Position", "Position"));
+        let mut mode = usize::from(c.use_positions);
+        ui.add_enabled_ui(!locked, |ui| {
+            form_row(ui, self.t("Ort", "Where"), |ui| {
+                let labels = [
+                    self.t("Mauszeiger", "Pointer"),
+                    self.t("Feste Positionen", "Fixed positions"),
+                ];
+                if segmented(ui, "where", &labels, &mut mode) {
+                    c.use_positions = mode == 1;
+                }
+            });
+        });
+        if !c.use_positions {
+            return;
+        }
+        let p = palette(ui);
+        let status = self.status();
+        let active =
+            (self.running == Some(JobId::Clicker) && status.clicks > 0).then_some(status.position);
+        let mut remove = None;
+        let mut swap = None;
+        let mut pick = None;
+        egui::Frame::new()
+            .stroke(Stroke::new(1.0, p.border))
+            .corner_radius(8)
+            .inner_margin(4)
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
+                if c.positions.is_empty() {
+                    ui.vertical_centered(|ui| {
+                        ui.add_space(8.0);
+                        ui.label(self.t("Noch keine Position", "No position yet"));
+                        hint(
+                            ui,
+                            self.t(
+                                "Wähle eine Stelle am Bildschirm aus.",
+                                "Pick a spot on the screen.",
+                            ),
+                        );
+                        ui.add_space(8.0);
+                    });
+                }
+                let count = c.positions.len();
+                for (i, point) in c.positions.iter_mut().enumerate() {
+                    let row = ui.available_rect_before_wrap();
+                    let row = egui::Rect::from_min_size(row.min, vec2(row.width(), 32.0));
+                    if active == Some(i) {
+                        widgets::fill_row(ui, row, p.accent_tint);
+                        ui.painter().rect_filled(
+                            egui::Rect::from_min_size(row.min, vec2(3.0, row.height())),
+                            1.0,
+                            p.accent,
+                        );
+                    }
+                    ui.allocate_ui_with_layout(
+                        row.size(),
+                        Layout::left_to_right(Align::Center),
+                        |ui| {
+                            ui.add_space(8.0);
+                            ui.add_sized(
+                                [16.0, 28.0],
+                                egui::Label::new(
+                                    egui::RichText::new((i + 1).to_string())
+                                        .font(theme::mono(12.0))
+                                        .color(p.muted),
+                                ),
+                            );
+                            ui.add_enabled_ui(!locked, |ui| {
+                                ui.label("X");
+                                widgets::number_i32(ui, ("pos_x", i), &mut point.x, 56.0);
+                                ui.label("Y");
+                                widgets::number_i32(ui, ("pos_y", i), &mut point.y, 56.0);
+                                if widgets::icon_button(
+                                    ui,
+                                    icons::CROSSHAIR_SIMPLE,
+                                    self.t("Neu wählen", "Pick again"),
+                                )
+                                .clicked()
+                                {
+                                    pick = Some(PickTarget::Position(i));
+                                }
+                                ui.add_enabled_ui(i > 0, |ui| {
+                                    if widgets::icon_button(
+                                        ui,
+                                        icons::ARROW_UP,
+                                        self.t("Nach oben", "Move up"),
+                                    )
+                                    .clicked()
+                                    {
+                                        swap = Some((i, i - 1));
+                                    }
+                                });
+                                ui.add_enabled_ui(i + 1 < count, |ui| {
+                                    if widgets::icon_button(
+                                        ui,
+                                        icons::ARROW_DOWN,
+                                        self.t("Nach unten", "Move down"),
+                                    )
+                                    .clicked()
+                                    {
+                                        swap = Some((i, i + 1));
+                                    }
+                                });
+                                if widgets::icon_button(
+                                    ui,
+                                    icons::X,
+                                    self.t("Position entfernen", "Remove position"),
+                                )
+                                .clicked()
+                                {
+                                    remove = Some(i);
+                                }
+                            });
+                        },
+                    );
+                    if !system::on_screen(*point) {
+                        widgets::field_note(
+                            ui,
+                            true,
+                            self.t("Liegt außerhalb aller Bildschirme.", "Outside all screens."),
+                        );
+                    }
+                }
+            });
+        ui.add_enabled_ui(!locked, |ui| {
+            let label = format!(
+                "{} {}",
+                icons::CROSSHAIR_SIMPLE,
+                self.t("Position wählen", "Pick position")
+            );
+            if ui.button(label).clicked() {
+                pick = Some(PickTarget::NewPosition);
+            }
+        });
+        hint(
+            ui,
+            self.t(
+                "Pro Intervall wird die nächste Position angeklickt, danach wieder die erste.",
+                "Each interval clicks the next position, then starts over.",
+            ),
+        );
+        if let Some((a, b)) = swap {
+            c.positions.swap(a, b);
+        }
+        if let Some(i) = remove {
+            let point = c.positions.remove(i);
+            let text = self.t("Position entfernt", "Position removed");
+            self.show_toast(
+                text.into(),
+                Some(Undo::Position(self.settings.active_profile, i, point)),
+            );
+        }
+        if let Some(target) = pick {
+            // Store pending edits first; picking writes to the settings directly.
+            let index = self.settings.active_profile;
+            self.settings.profiles[index].clicker = c.clone();
+            let ctx = ui.ctx().clone();
+            self.start_pick(&ctx, target);
+        }
+    }
+
+    fn limit_section(&mut self, ui: &mut Ui, c: &mut ClickerConfig) {
+        widgets::section(ui, self.t("Start und Ende", "Start and end"));
+        form_row(ui, self.t("Vorlauf", "Start delay"), |ui| {
+            let mut seconds = c.start_delay_ms / 1000;
+            if widgets::number_u64(ui, "delay", &mut seconds, 0, 60, 72.0) {
+                c.start_delay_ms = seconds * 1000;
+            }
+            ui.label("s");
+        });
+        let mut kind = match c.limit {
+            Limit::None => 0,
+            Limit::Count(_) => 1,
+            Limit::Seconds(_) => 2,
+        };
+        form_row(ui, self.t("Stoppen", "Stop"), |ui| {
+            let labels = [
+                self.t("Manuell", "Manually"),
+                self.t("Anzahl", "Count"),
+                self.t("Dauer", "Duration"),
+            ];
+            if segmented(ui, "limit", &labels, &mut kind) {
+                c.limit = match kind {
+                    1 => Limit::Count(100),
+                    2 => Limit::Seconds(60),
+                    _ => Limit::None,
+                };
+            }
+        });
+        match &mut c.limit {
+            Limit::None => {}
+            Limit::Count(n) => {
+                let unit = match c.target {
+                    Target::Mouse(_) => self.t("Klicks", "clicks"),
+                    Target::Key(_) => self.t("Tastendrücke", "key presses"),
+                };
+                form_row(ui, "", |ui| {
+                    widgets::number_u64(ui, "count", n, 1, 1_000_000_000, 96.0);
+                    ui.label(unit);
+                });
+            }
+            Limit::Seconds(s) => {
+                form_row(ui, "", |ui| {
+                    let mut ms = *s * 1000;
+                    time_field(ui, "duration", &mut ms, 1000, DAY_MS);
+                    *s = (ms / 1000).max(1);
+                });
+            }
+        }
+    }
+}
+
+fn number_text(v: f64, german: bool) -> String {
+    let mut s = format!("{v:.1}");
+    if s.ends_with(".0") {
+        s.truncate(s.len() - 2);
+    }
+    if german {
+        s = s.replace('.', ",");
+    }
+    s
+}
+
+/// A number with a unit selector over a value stored in milliseconds.
+pub fn time_field(ui: &mut Ui, id: &str, ms: &mut u64, min: u64, max: u64) {
+    const UNITS: [(&str, u64); 4] = [("ms", 1), ("s", 1000), ("min", 60_000), ("h", 3_600_000)];
+    let key = egui::Id::unique(("unit", id));
+    let stored: Option<usize> = ui.data(|d| d.get_temp(key));
+    // The largest unit that still shows the value exactly.
+    let fitting = (0..UNITS.len())
+        .rev()
+        .find(|&i| *ms >= UNITS[i].1 && ms.is_multiple_of(UNITS[i].1))
+        .unwrap_or(0);
+    let unit = stored
+        .filter(|&i| ms.is_multiple_of(UNITS[i].1))
+        .unwrap_or(fitting);
+    let factor = UNITS[unit].1;
+    let mut value = *ms / factor;
+    if widgets::number_u64(ui, id, &mut value, min.div_ceil(factor), max / factor, 72.0) {
+        *ms = value * factor;
+    }
+    let mut selected = unit;
+    let labels = UNITS.map(|u| u.0);
+    if widgets::dropdown(ui, (id, "unit"), 56.0, &labels, &mut selected) {
+        *ms = (value.saturating_mul(UNITS[selected].1)).clamp(min, max);
+    }
+    ui.data_mut(|d| d.insert_temp(key, selected));
+}

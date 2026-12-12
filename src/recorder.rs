@@ -19,9 +19,17 @@ pub enum RawKind {
         pos: Point,
     },
     /// `key` carries no modifier flags; modifiers arrive as their own events.
-    Key { key: KeyStroke, down: bool },
-    Move { pos: Point },
-    Scroll { vertical: i32, horizontal: i32 },
+    Key {
+        key: KeyStroke,
+        down: bool,
+    },
+    Move {
+        pos: Point,
+    },
+    Scroll {
+        vertical: i32,
+        horizontal: i32,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]

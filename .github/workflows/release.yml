@@ -13,6 +13,12 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      - name: Use the current stable Rust
+        shell: bash
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+
       - name: Check that the tag matches Cargo.toml
         shell: bash
         run: |

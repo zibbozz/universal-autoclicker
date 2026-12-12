@@ -119,7 +119,10 @@ pub struct Action {
 
 impl Action {
     pub fn new(kind: ActionKind) -> Self {
-        Self { enabled: true, kind }
+        Self {
+            enabled: true,
+            kind,
+        }
     }
 }
 
@@ -165,6 +168,14 @@ pub enum Language {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum Motion {
+    #[default]
+    System,
+    On,
+    Reduced,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum ThemeChoice {
     #[default]
     System,
@@ -185,7 +196,7 @@ impl Default for Hotkeys {
         Self {
             toggle: "F6".into(),
             record: "F9".into(),
-            stop: "control+shift+F12".into(),
+            stop: "control+alt+Escape".into(),
         }
     }
 }
@@ -195,9 +206,11 @@ impl Default for Hotkeys {
 pub struct Settings {
     pub language: Language,
     pub theme: ThemeChoice,
+    pub motion: Motion,
     pub hotkeys: Hotkeys,
     pub record_mouse_path: bool,
     pub close_to_tray: bool,
+    pub always_on_top: bool,
     pub profiles: Vec<Profile>,
     pub active_profile: usize,
     pub macros: Vec<Macro>,
@@ -208,9 +221,11 @@ impl Default for Settings {
         Self {
             language: Language::default(),
             theme: ThemeChoice::default(),
+            motion: Motion::default(),
             hotkeys: Hotkeys::default(),
             record_mouse_path: false,
             close_to_tray: true,
+            always_on_top: false,
             profiles: vec![Profile {
                 name: "Standard".into(),
                 clicker: ClickerConfig::default(),
@@ -275,7 +290,9 @@ mod tests {
         let mut s = Settings::default();
         s.macros.push(Macro {
             id: 1,
-            actions: vec![Action::new(ActionKind::Text { text: "ä\n".into() })],
+            actions: vec![Action::new(ActionKind::Text {
+                text: "ä\n".into()
+            })],
             ..Macro::default()
         });
         let json = serde_json::to_string(&s).unwrap();

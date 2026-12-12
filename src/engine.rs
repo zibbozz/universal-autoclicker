@@ -22,6 +22,10 @@ pub trait Device: Send {
     fn key(&mut self, key: KeyStroke, down: bool);
     fn scroll(&mut self, vertical: i32, horizontal: i32);
     fn text(&mut self, text: &str);
+    /// True while a mouse click would hit our own window.
+    fn blocked(&self) -> bool {
+        false
+    }
 }
 
 pub struct SystemDevice;
@@ -44,6 +48,9 @@ impl Device for SystemDevice {
     }
     fn text(&mut self, text: &str) {
         input::text(text);
+    }
+    fn blocked(&self) -> bool {
+        crate::win::system::cursor_over_own_window()
     }
 }
 
@@ -70,6 +77,8 @@ pub struct Status {
     pub iteration: u32,
     /// Index of the clicker position being used.
     pub position: usize,
+    /// The clicker waits because the pointer is over our own window.
+    pub blocked: bool,
 }
 
 type Notify = Arc<dyn Fn() + Send + Sync>;
@@ -243,6 +252,13 @@ impl Worker {
             } else {
                 PressMode::Click
             };
+            // Clicking our own window would press Stop or change settings.
+            if matches!(config.target, Target::Mouse(_)) && self.device.blocked() {
+                self.update(|s| s.blocked = true);
+                self.sleep(Duration::from_millis(interval.max(50)))?;
+                next = Instant::now();
+                continue;
+            }
             match config.target {
                 Target::Mouse(button) => self.click(button, mode)?,
                 Target::Key(key) => self.press(key, mode)?,
@@ -251,6 +267,7 @@ impl Worker {
             self.update(|s| {
                 s.clicks = clicks;
                 s.position = position;
+                s.blocked = false;
             });
             if matches!(config.limit, Limit::Count(n) if clicks >= n) {
                 return Ok(());
@@ -318,7 +335,9 @@ impl Worker {
                 if let Some(pos) = pos {
                     self.device.move_to(*pos);
                 }
-                self.click(*button, *mode)?;
+                if *mode == PressMode::Up || !self.device.blocked() {
+                    self.click(*button, *mode)?;
+                }
             }
             ActionKind::Key { key, mode } => self.press(*key, *mode)?,
             ActionKind::Wait { .. } => self.sleep(duration)?,
@@ -522,9 +541,15 @@ mod tests {
         assert_eq!(
             device.log(),
             [
-                "move -5 1", "Left true", "Left false",
-                "move 2 3", "Left true", "Left false",
-                "move -5 1", "Left true", "Left false",
+                "move -5 1",
+                "Left true",
+                "Left false",
+                "move 2 3",
+                "Left true",
+                "Left false",
+                "move -5 1",
+                "Left true",
+                "Left false",
             ]
         );
     }
@@ -549,7 +574,10 @@ mod tests {
         };
         engine.start_with(Job::Macro(m), device.clone());
         wait_until_done(&engine);
-        assert_eq!(device.log(), ["text a", "scroll -1 0", "text a", "scroll -1 0"]);
+        assert_eq!(
+            device.log(),
+            ["text a", "scroll -1 0", "text a", "scroll -1 0"]
+        );
     }
 
     #[test]

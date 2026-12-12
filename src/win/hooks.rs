@@ -241,8 +241,17 @@ fn with_state(f: impl FnOnce(&mut State) -> bool) -> bool {
 
 fn is_modifier(vk: u16) -> bool {
     [
-        VK_SHIFT, VK_LSHIFT, VK_RSHIFT, VK_CONTROL, VK_LCONTROL, VK_RCONTROL, VK_MENU, VK_LMENU,
-        VK_RMENU, VK_LWIN, VK_RWIN,
+        VK_SHIFT,
+        VK_LSHIFT,
+        VK_RSHIFT,
+        VK_CONTROL,
+        VK_LCONTROL,
+        VK_RCONTROL,
+        VK_MENU,
+        VK_LMENU,
+        VK_RMENU,
+        VK_LWIN,
+        VK_RWIN,
     ]
     .contains(&vk)
 }
@@ -402,7 +411,14 @@ impl Drop for Session {
 
 fn held_modifiers() -> Vec<u16> {
     [
-        VK_LSHIFT, VK_RSHIFT, VK_LCONTROL, VK_RCONTROL, VK_LMENU, VK_RMENU, VK_LWIN, VK_RWIN,
+        VK_LSHIFT,
+        VK_RSHIFT,
+        VK_LCONTROL,
+        VK_RCONTROL,
+        VK_LMENU,
+        VK_RMENU,
+        VK_LWIN,
+        VK_RWIN,
     ]
     .into_iter()
     .filter(|vk| unsafe { GetAsyncKeyState(i32::from(*vk)) } < 0)
