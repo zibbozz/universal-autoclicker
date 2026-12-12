@@ -164,66 +164,64 @@ impl App {
             (self.running == Some(JobId::Clicker) && status.clicks > 0).then_some(status.position);
         let mut remove = None;
         let mut pick = None;
-        egui::ScrollArea::vertical()
-            .id_salt("simple_positions")
-            .max_height(112.0)
-            .auto_shrink([false, true])
-            .show(ui, |ui| {
-                ui.spacing_mut().item_spacing.y = 0.0;
-                for (i, point) in c.positions.iter().enumerate() {
-                    let row = ui.available_rect_before_wrap();
-                    let row = egui::Rect::from_min_size(row.min, vec2(row.width(), 28.0));
-                    if active == Some(i) {
-                        widgets::fill_row(ui, row, p.accent_tint);
-                    }
-                    ui.allocate_ui_with_layout(
-                        row.size(),
-                        Layout::left_to_right(Align::Center),
-                        |ui| {
-                            ui.add_space(8.0);
-                            let outside = !system::on_screen(*point);
-                            let mut text = format!("{}.   {} · {}", i + 1, point.x, point.y);
-                            if outside {
-                                text = format!("{text}   {}", icons::WARNING);
-                            }
-                            let color = if outside { p.amber } else { p.text };
-                            let label = ui.label(
-                                egui::RichText::new(text)
-                                    .font(theme::mono(12.0))
-                                    .color(color),
-                            );
-                            if outside {
-                                label.on_hover_text(self.t(
+        ui.scope(|ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            for (i, point) in c.positions.iter().enumerate() {
+                let row = ui.available_rect_before_wrap();
+                let row = egui::Rect::from_min_size(row.min, vec2(row.width(), 28.0));
+                if active == Some(i) {
+                    widgets::fill_row(ui, row, p.accent_tint);
+                }
+                ui.allocate_ui_with_layout(
+                    row.size(),
+                    Layout::left_to_right(Align::Center),
+                    |ui| {
+                        ui.add_space(8.0);
+                        let outside = !system::on_screen(*point);
+                        let mut text = format!("{}.   {} · {}", i + 1, point.x, point.y);
+                        if outside {
+                            text = format!("{text}   {}", icons::WARNING);
+                        }
+                        let color = if outside { p.amber } else { p.text };
+                        let label = ui.label(
+                            egui::RichText::new(text)
+                                .font(theme::mono(12.0))
+                                .color(color),
+                        );
+                        if outside {
+                            label.on_hover_text(
+                                self.t(
                                     "Liegt außerhalb aller Bildschirme.",
                                     "Outside all screens.",
-                                ));
-                            }
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                ui.add_enabled_ui(!locked, |ui| {
-                                    if widgets::icon_button(
-                                        ui,
-                                        icons::X,
-                                        self.t("Position entfernen", "Remove position"),
-                                    )
-                                    .clicked()
-                                    {
-                                        remove = Some(i);
-                                    }
-                                    if widgets::icon_button(
-                                        ui,
-                                        icons::CROSSHAIR_SIMPLE,
-                                        self.t("Neu wählen", "Pick again"),
-                                    )
-                                    .clicked()
-                                    {
-                                        pick = Some(PickTarget::Position(i));
-                                    }
-                                });
+                                ),
+                            );
+                        }
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            ui.add_enabled_ui(!locked, |ui| {
+                                if widgets::icon_button(
+                                    ui,
+                                    icons::X,
+                                    self.t("Position entfernen", "Remove position"),
+                                )
+                                .clicked()
+                                {
+                                    remove = Some(i);
+                                }
+                                if widgets::icon_button(
+                                    ui,
+                                    icons::CROSSHAIR_SIMPLE,
+                                    self.t("Neu wählen", "Pick again"),
+                                )
+                                .clicked()
+                                {
+                                    pick = Some(PickTarget::Position(i));
+                                }
                             });
-                        },
-                    );
-                }
-            });
+                        });
+                    },
+                );
+            }
+        });
         ui.add_enabled_ui(!locked, |ui| {
             let label = format!(
                 "{} {}",

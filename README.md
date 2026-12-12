@@ -59,7 +59,7 @@ Im Fenster:
 | `Strg`+`R` | Aufnehmen |
 | `Entf`, `Strg`+`D`, `Strg`+`Z` | Aktion löschen, duplizieren, rückgängig |
 | `Alt`+`↑` / `Alt`+`↓` | Aktion verschieben |
-| `Strg`+Klick, `Umschalt`+Klick | Mehrere Aktionen oder Positionen auswählen |
+| `Strg`+Klick, `Umschalt`+Klick | Mehrere Aktionen oder Positionen auswählen (Positionen nur im Expertenmodus) |
 | `Umschalt`+`↑` / `↓`, `Strg`+`A` | Auswahl erweitern, alles auswählen |
 | `Enter`, `Leertaste`, `F2` | Aktion bearbeiten, ein- oder ausschalten, Makro umbenennen |
 
