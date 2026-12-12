@@ -64,6 +64,27 @@ pub struct ClickerConfig {
     pub positions: Vec<Point>,
     pub limit: Limit,
     pub start_delay_ms: u64,
+    /// How long a button or key stays down per press.
+    pub press_ms: u64,
+}
+
+/// Longer than one frame at 30 fps. Games that read the key state once per
+/// frame miss presses that are shorter than a frame.
+pub const DEFAULT_PRESS_MS: u64 = 40;
+/// A short interval cuts the press down to this at most.
+const SHORT_PRESS_MS: u64 = 10;
+
+impl ClickerConfig {
+    /// The press length actually used. It leaves the release before the next
+    /// press at least as long, so that presses do not merge into one.
+    pub fn press_duration_ms(&self) -> u64 {
+        let phases = if self.double { 4 } else { 2 };
+        let shortest = self
+            .interval_ms
+            .max(MIN_INTERVAL_MS)
+            .saturating_sub(self.jitter_ms);
+        self.press_ms.min((shortest / phases).max(SHORT_PRESS_MS))
+    }
 }
 
 impl Default for ClickerConfig {
@@ -77,6 +98,7 @@ impl Default for ClickerConfig {
             positions: Vec::new(),
             limit: Limit::None,
             start_delay_ms: 0,
+            press_ms: DEFAULT_PRESS_MS,
         }
     }
 }
@@ -272,6 +294,7 @@ impl Settings {
         self.active_profile = self.active_profile.min(self.profiles.len() - 1);
         for profile in &mut self.profiles {
             profile.clicker.interval_ms = profile.clicker.interval_ms.max(MIN_INTERVAL_MS);
+            profile.clicker.press_ms = profile.clicker.press_ms.clamp(1, 1000);
         }
         let mut seen = std::collections::HashSet::new();
         let mut next = self.macros.iter().map(|m| m.id).max().unwrap_or(0) + 1;
@@ -296,6 +319,22 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_press_leaves_room_for_the_release() {
+        let mut c = ClickerConfig::default();
+        assert_eq!(c.press_duration_ms(), 40);
+        c.interval_ms = 50;
+        assert_eq!(c.press_duration_ms(), 25);
+        c.jitter_ms = 10;
+        assert_eq!(c.press_duration_ms(), 20);
+        c.double = true;
+        assert_eq!(c.press_duration_ms(), 10);
+        c.interval_ms = 1;
+        assert_eq!(c.press_duration_ms(), 10);
+        c.press_ms = 5;
+        assert_eq!(c.press_duration_ms(), 5);
+    }
 
     #[test]
     fn normalize_repairs_broken_config() {

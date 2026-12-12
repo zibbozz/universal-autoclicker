@@ -10,7 +10,9 @@ use super::theme::{self, palette};
 use super::widgets::{self, form_row, hint, segmented};
 use crate::engine::JobId;
 use crate::hotkeys::{self, Owner};
-use crate::model::{ClickerConfig, KeyStroke, Limit, MouseButton, Profile, Target};
+use crate::model::{
+    ClickerConfig, DEFAULT_PRESS_MS, KeyStroke, Limit, MouseButton, Profile, Target,
+};
 use crate::win::system;
 
 const BUTTONS: [MouseButton; 5] = [
@@ -383,6 +385,27 @@ impl App {
                 c.double = double == 1;
             }
         });
+        form_row(ui, self.t("Haltedauer", "Press length"), |ui| {
+            widgets::number_u64(ui, "press", &mut c.press_ms, 1, 1000, 72.0);
+            ui.label("ms");
+        });
+        let used = c.press_duration_ms();
+        if used < c.press_ms {
+            let text = if self.german {
+                format!("Bei diesem Intervall nur {used} ms.")
+            } else {
+                format!("Only {used} ms at this interval.")
+            };
+            hint(ui, &text);
+        } else {
+            hint(
+                ui,
+                self.t(
+                    "Erhöhen, wenn ein Spiel Anschläge verschluckt.",
+                    "Raise it if a game misses presses.",
+                ),
+            );
+        }
     }
 
     fn target_rows(&mut self, ui: &mut Ui, c: &mut ClickerConfig) {
@@ -793,6 +816,10 @@ fn extras(c: &ClickerConfig, german: bool) -> Vec<String> {
             .to_owned(),
         );
     }
+    if c.press_ms != DEFAULT_PRESS_MS {
+        let press = duration(c.press_ms, german);
+        list.push(format!("{} {press}", t("Haltedauer", "press length")));
+    }
     if c.jitter_ms > 0 {
         let jitter = duration(c.jitter_ms, german);
         list.push(format!("{} ±{jitter}", t("Zufall", "random")));
@@ -868,6 +895,9 @@ mod tests {
             ..ClickerConfig::default()
         };
         assert!(extras(&c, true).is_empty());
+        c.press_ms = 80;
+        assert_eq!(extras(&c, true), ["Haltedauer 80 ms"]);
+        c.press_ms = DEFAULT_PRESS_MS;
         c.double = true;
         c.jitter_ms = 20;
         c.start_delay_ms = 3000;

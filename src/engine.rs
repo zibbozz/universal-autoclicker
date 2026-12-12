@@ -6,14 +6,12 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use crate::model::{
-    ActionKind, ClickerConfig, KeyStroke, Limit, MIN_INTERVAL_MS, Macro, MouseButton, Point,
-    PressMode, Target,
+    ActionKind, ClickerConfig, DEFAULT_PRESS_MS, KeyStroke, Limit, MIN_INTERVAL_MS, Macro,
+    MouseButton, Point, PressMode, Target,
 };
 use crate::win::input;
 use crate::win::timer::{Sleeper, StopSignal};
 
-/// How long a simulated press is held; some games miss zero-length presses.
-const HOLD: Duration = Duration::from_millis(10);
 /// How often a waiting worker looks for a pause request.
 const POLL: Duration = Duration::from_millis(20);
 
@@ -182,6 +180,7 @@ impl Engine {
             held_keys: Vec::new(),
             held_buttons: Vec::new(),
             rng: Rng::new(),
+            press: Duration::from_millis(DEFAULT_PRESS_MS),
             while_held,
         };
         let thread = std::thread::spawn(move || worker.run(job));
@@ -241,6 +240,8 @@ struct Worker {
     held_keys: Vec<KeyStroke>,
     held_buttons: Vec<MouseButton>,
     rng: Rng,
+    /// How long a click or key press stays down.
+    press: Duration,
     /// Key that keeps the run alive.
     while_held: Option<u16>,
 }
@@ -368,6 +369,7 @@ impl Worker {
             _ => None,
         };
         let interval = config.interval_ms.max(MIN_INTERVAL_MS);
+        self.press = Duration::from_millis(config.press_duration_ms());
         // Scheduling against absolute times keeps the rate from drifting.
         let mut next = started;
         let mut clicks = 0u64;
@@ -515,10 +517,10 @@ impl Worker {
             PressMode::Click | PressMode::Double => {
                 for n in 0..if mode == PressMode::Double { 2 } else { 1 } {
                     if n > 0 {
-                        self.sleep(HOLD)?;
+                        self.sleep(self.press)?;
                     }
                     self.button_down(button);
-                    let held = self.sleep(HOLD);
+                    let held = self.sleep(self.press);
                     self.button_up(button);
                     held?;
                 }
@@ -542,10 +544,10 @@ impl Worker {
             PressMode::Click | PressMode::Double => {
                 for n in 0..if mode == PressMode::Double { 2 } else { 1 } {
                     if n > 0 {
-                        self.sleep(HOLD)?;
+                        self.sleep(self.press)?;
                     }
                     chord.iter().for_each(|k| self.key_down(*k));
-                    let held = self.sleep(HOLD);
+                    let held = self.sleep(self.press);
                     chord.iter().rev().for_each(|k| self.key_up(*k));
                     held?;
                 }

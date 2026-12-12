@@ -28,6 +28,8 @@ Get-FileHash .\universal-autoclicker.exe -Algorithm SHA256
 - **Positionen wählen:** abgedunkelter Bildschirm mit Fadenkreuz, Lupe und den
   vorhandenen Positionen. `Umschalt`+Klick nimmt mehrere nacheinander auf,
   Pfeiltasten verschieben den Zeiger um 1 px (mit `Umschalt` um 10 px).
+- **Haltedauer:** Jeder Anschlag bleibt standardmäßig 40 ms gedrückt, bei kurzen
+  Intervallen weniger. Verschluckt ein Spiel Anschläge, im Expertenmodus erhöhen.
 - **Pause:** Läufe lassen sich anhalten und fortsetzen.
 - **Start/Stopp oder Halten:** Der Klicker-Hotkey schaltet um, oder geklickt wird
   nur, solange die Taste gedrückt ist. Beim Halten entfällt der Vorlauf.
