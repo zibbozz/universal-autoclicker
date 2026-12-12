@@ -28,7 +28,7 @@ fn main() -> eframe::Result {
         viewport: egui::ViewportBuilder::default()
             .with_title("Universal Autoclicker")
             .with_inner_size([480.0, 680.0])
-            .with_min_inner_size([420.0, 560.0])
+            .with_min_inner_size([ui::MIN_WIDTH, ui::MIN_HEIGHT])
             .with_icon(Arc::new(icon)),
         ..Default::default()
     };

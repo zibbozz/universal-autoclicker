@@ -22,6 +22,9 @@ Get-FileHash .\universal-autoclicker.exe -Algorithm SHA256
 - **Klicker:** Maustasten oder eine Taste, einfach oder doppelt, Intervall mit
   Zufallsanteil, feste Positionen oder Mauszeiger, Vorlauf, Stopp nach Anzahl
   oder Dauer, mehrere Profile.
+- **Kompakt oder Experte:** Der Klicker zeigt nur Eingabe, Intervall und Ort, und
+  das Fenster passt sich an. **Expertenmodus** zeigt alle Optionen. Gesetzte, aber
+  ausgeblendete Werte werden unten aufgelistet.
 - **Positionen wählen:** abgedunkelter Bildschirm mit Fadenkreuz, Lupe und den
   vorhandenen Positionen. `Umschalt`+Klick nimmt mehrere nacheinander auf,
   Pfeiltasten verschieben den Zeiger um 1 px (mit `Umschalt` um 10 px).

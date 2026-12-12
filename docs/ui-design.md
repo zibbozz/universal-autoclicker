@@ -1799,7 +1799,8 @@ Entscheidungen, die hier getroffen wurden und die der Auftraggeber bestätigen s
    Breitenrechnung bliebe gültig, weil Segoe UI schmaler läuft.
 6. **Vorlauf** gilt auch beim Start per Hotkey, weil er im Profil steht (`start_delay_ms`).
 7. **Keine Pause** in 0.1. Seit 0.2 vorhanden, ebenso Mehrfachauswahl, Pick-Overlay und der
-   Hinweis beim ersten Verbergen. Während des Overlays ist das Fenster verborgen.
+   Hinweis beim ersten Verbergen. Während des Overlays ist das Fenster verborgen. Seit 0.3 ist der Klicker ohne
+   Expertenmodus ein kompaktes Formular, an dessen Höhe sich das Fenster anpasst.
 
 Technische Risiken, jeweils früh mit einem kleinen Versuch klären
 

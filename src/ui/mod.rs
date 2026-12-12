@@ -10,4 +10,4 @@ mod theme;
 mod tray;
 mod widgets;
 
-pub use app::App;
+pub use app::{App, MIN_HEIGHT, MIN_WIDTH};

@@ -36,6 +36,7 @@ impl eframe::App for App {
         self.shortcuts(&ctx);
         self.update_title(&ctx);
         let p = palette(root);
+        let size = root.max_rect().size();
         let bare = |fill: Color32| egui::Frame::new().fill(fill);
 
         egui::Panel::top("nav")
@@ -73,6 +74,7 @@ impl eframe::App for App {
                     View::Licenses => self.licenses_view(ui),
                 }
             });
+        self.fit_window(&ctx, size);
         self.toast_area(&ctx);
     }
 

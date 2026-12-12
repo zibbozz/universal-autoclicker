@@ -30,6 +30,12 @@ use crate::win::system;
 const SAVE_DELAY: Duration = Duration::from_millis(500);
 const UNDO_LIMIT: usize = 50;
 
+pub const MIN_WIDTH: f32 = 420.0;
+pub const MIN_HEIGHT: f32 = 560.0;
+/// Limits of the window height in the compact clicker view.
+const MIN_COMPACT: f32 = 300.0;
+const MAX_COMPACT: f32 = 720.0;
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum View {
     Clicker,
@@ -172,6 +178,11 @@ pub struct App {
     on_top: Option<bool>,
     /// The window made room for the pick overlay and has to come back.
     pick_hid: bool,
+    /// Height the compact clicker view lacks (negative: has to spare).
+    pub overflow: Option<f32>,
+    /// Height the window was last fitted to, and the one to give back.
+    fitted: Option<f32>,
+    full_height: f32,
     pub german: bool,
     system_german: bool,
     system_motion: bool,
@@ -235,6 +246,9 @@ impl App {
             applied: None,
             on_top: None,
             pick_hid: false,
+            overflow: None,
+            fitted: None,
+            full_height: 0.0,
             german: system_german,
             system_german,
             system_motion: system::animations_enabled(),
@@ -265,6 +279,34 @@ impl App {
             WindowLevel::AlwaysOnTop
         } else {
             WindowLevel::Normal
+        }
+    }
+
+    /// The compact clicker view shrinks the window to its content; every other
+    /// view gets the previous height back. A manual resize stays until the
+    /// content changes.
+    pub fn fit_window(&mut self, ctx: &egui::Context, size: egui::Vec2) {
+        let overflow = self.overflow.take();
+        if ctx.input(|i| i.viewport().maximized == Some(true)) {
+            return;
+        }
+        let compact = self.view == View::Clicker && !self.settings.clicker_expert;
+        let min = |height| ViewportCommand::MinInnerSize(egui::vec2(MIN_WIDTH, height));
+        if compact {
+            let Some(overflow) = overflow else { return };
+            let wanted = (size.y + overflow).round().clamp(MIN_COMPACT, MAX_COMPACT);
+            if self.fitted.is_none() {
+                self.full_height = size.y;
+                ctx.send_viewport_cmd(min(MIN_COMPACT));
+            }
+            if self.fitted != Some(wanted) {
+                self.fitted = Some(wanted);
+                ctx.send_viewport_cmd(ViewportCommand::InnerSize(egui::vec2(size.x, wanted)));
+            }
+        } else if self.fitted.take().is_some() {
+            let height = self.full_height.max(MIN_HEIGHT);
+            ctx.send_viewport_cmd(min(MIN_HEIGHT));
+            ctx.send_viewport_cmd(ViewportCommand::InnerSize(egui::vec2(size.x, height)));
         }
     }
 

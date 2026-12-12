@@ -215,6 +215,8 @@ pub struct Settings {
     pub always_on_top: bool,
     /// The "still running" notification is shown only once.
     pub tray_hint_shown: bool,
+    /// Shows every clicker option instead of the compact form.
+    pub clicker_expert: bool,
     pub profiles: Vec<Profile>,
     pub active_profile: usize,
     pub macros: Vec<Macro>,
@@ -231,6 +233,7 @@ impl Default for Settings {
             close_to_tray: true,
             always_on_top: false,
             tray_hint_shown: false,
+            clicker_expert: false,
             profiles: vec![Profile {
                 name: "Standard".into(),
                 clicker: ClickerConfig::default(),
