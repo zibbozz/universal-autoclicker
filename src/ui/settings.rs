@@ -179,10 +179,7 @@ impl App {
 
     fn hotkey_rows(&mut self, ui: &mut Ui) {
         let rows = [
-            (
-                Owner::Toggle,
-                self.t("Klicker starten/stoppen", "Start/stop clicker"),
-            ),
+            (Owner::Toggle, self.toggle_hotkey_label()),
             (
                 Owner::Record,
                 self.t("Aufnahme starten/beenden", "Start/finish recording"),

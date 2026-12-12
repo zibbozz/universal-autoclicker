@@ -799,7 +799,11 @@ impl App {
             Head::Idle => vec![
                 (
                     key(&self.settings.hotkeys.toggle),
-                    self.t("Start/Stopp", "Start/stop"),
+                    if self.settings.hold_to_click {
+                        self.t("Halten", "Hold")
+                    } else {
+                        self.t("Start/Stopp", "Start/stop")
+                    },
                 ),
                 (
                     key(&self.settings.hotkeys.record),
@@ -820,9 +824,14 @@ impl App {
                 } else {
                     self.t("Pause", "Pause")
                 };
+                let stop = if self.held_run && job == JobId::Clicker {
+                    self.t("Loslassen stoppt", "Release to stop")
+                } else {
+                    self.t("Stoppen", "Stop")
+                };
                 vec![
                     (key(&self.settings.hotkeys.pause), pause),
-                    (stop_key, self.t("Stoppen", "Stop")),
+                    (stop_key, stop),
                     estop,
                 ]
             }

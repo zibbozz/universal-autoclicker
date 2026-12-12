@@ -9,6 +9,7 @@ use super::shell::duration;
 use super::theme::{self, palette};
 use super::widgets::{self, form_row, hint, segmented};
 use crate::engine::JobId;
+use crate::hotkeys::{self, Owner};
 use crate::model::{ClickerConfig, KeyStroke, Limit, MouseButton, Profile, Target};
 use crate::win::system;
 
@@ -109,6 +110,7 @@ impl App {
         ui.add_enabled_ui(!locked, |ui| {
             self.target_rows(ui, c);
             self.interval_row(ui, c);
+            self.hotkey_mode_row(ui);
             self.place_row(ui, c);
         });
         if c.use_positions {
@@ -466,6 +468,40 @@ impl App {
         });
     }
 
+    /// Whether the clicker hotkey toggles or has to be held.
+    fn hotkey_mode_row(&mut self, ui: &mut Ui) {
+        let Some(key) = hotkeys::get(&self.settings, Owner::Toggle).and_then(hotkeys::parse) else {
+            return;
+        };
+        let modified = key.ctrl || key.alt || key.shift || key.win;
+        // A combination would not fit the label column.
+        let label = if modified {
+            "Hotkey".to_owned()
+        } else {
+            format!("Hotkey {}", hotkeys::label(key, self.german))
+        };
+        let mut mode = usize::from(self.settings.hold_to_click);
+        form_row(ui, &label, |ui| {
+            let labels = [
+                self.t("Start/Stopp", "Start/stop"),
+                self.t("Gedrückt halten", "Hold"),
+            ];
+            if segmented(ui, "hotkey_mode", &labels, &mut mode) {
+                self.settings.hold_to_click = mode == 1;
+            }
+        });
+        if modified && self.settings.hold_to_click {
+            widgets::field_note(
+                ui,
+                false,
+                self.t(
+                    "Strg, Alt, Umschalt oder Win aus dem Hotkey wirken auf die Klicks mit.",
+                    "Ctrl, Alt, Shift or Win from the hotkey also apply to the clicks.",
+                ),
+            );
+        }
+    }
+
     fn place_row(&mut self, ui: &mut Ui, c: &mut ClickerConfig) {
         let mut mode = usize::from(c.use_positions);
         form_row(ui, self.t("Ort", "Where"), |ui| {
@@ -692,6 +728,7 @@ impl App {
 
     fn limit_section(&mut self, ui: &mut Ui, c: &mut ClickerConfig) {
         widgets::section(ui, self.t("Start und Ende", "Start and end"));
+        self.hotkey_mode_row(ui);
         form_row(ui, self.t("Vorlauf", "Start delay"), |ui| {
             let mut seconds = c.start_delay_ms / 1000;
             if widgets::number_u64(ui, "delay", &mut seconds, 0, 60, 72.0) {

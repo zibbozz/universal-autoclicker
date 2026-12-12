@@ -29,6 +29,8 @@ Get-FileHash .\universal-autoclicker.exe -Algorithm SHA256
   vorhandenen Positionen. `Umschalt`+Klick nimmt mehrere nacheinander auf,
   Pfeiltasten verschieben den Zeiger um 1 px (mit `Umschalt` um 10 px).
 - **Pause:** Läufe lassen sich anhalten und fortsetzen.
+- **Start/Stopp oder Halten:** Der Klicker-Hotkey schaltet um, oder geklickt wird
+  nur, solange die Taste gedrückt ist. Beim Halten entfällt der Vorlauf.
 - **Makros:** Aktionsliste mit Mausklick, Mausbewegung, Scrollen, Taste, Text und
   Warten. Die laufende Aktion ist hervorgehoben. Wiederholungen und Tempo sind
   einstellbar.
@@ -43,7 +45,7 @@ Get-FileHash .\universal-autoclicker.exe -Algorithm SHA256
 
 | Taste | Wirkung |
 |---|---|
-| `F6` | Klicker starten und stoppen |
+| `F6` | Klicker starten und stoppen, oder klicken, solange gehalten |
 | `F7` | Lauf pausieren und fortsetzen |
 | `F9` | Aufnahme starten und beenden |
 | `Strg`+`Alt`+`Esc` | Not-Stopp: beendet sofort alles |

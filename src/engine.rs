@@ -33,6 +33,10 @@ pub trait Device: Send {
     fn blocked(&self) -> bool {
         false
     }
+    /// True while the user holds this key.
+    fn key_held(&self, _vk: u16) -> bool {
+        true
+    }
 }
 
 pub struct SystemDevice;
@@ -61,6 +65,9 @@ impl Device for SystemDevice {
     }
     fn blocked(&self) -> bool {
         crate::win::system::cursor_over_own_window()
+    }
+    fn key_held(&self, vk: u16) -> bool {
+        input::is_down(vk)
     }
 }
 
@@ -92,6 +99,8 @@ pub struct Status {
     /// Set while the run is paused. `started` and `action_started` are moved
     /// forward on resume, so elapsed times never include a pause.
     pub paused_at: Option<Instant>,
+    /// The run ended because the held key was let go.
+    pub released: bool,
 }
 
 impl Status {
@@ -141,7 +150,17 @@ impl Engine {
         self.start_with(job, SystemDevice);
     }
 
+    /// Runs only as long as `key` stays down. The start delay is skipped, as
+    /// holding the key already decides when it begins.
+    pub fn start_while_held(&mut self, job: Job, key: u16) {
+        self.launch(job, SystemDevice, Some(key));
+    }
+
     pub fn start_with(&mut self, job: Job, device: impl Device + 'static) {
+        self.launch(job, device, None);
+    }
+
+    fn launch(&mut self, job: Job, device: impl Device + 'static, while_held: Option<u16>) {
         self.stop();
         let id = match &job {
             Job::Clicker(_) => JobId::Clicker,
@@ -163,6 +182,7 @@ impl Engine {
             held_keys: Vec::new(),
             held_buttons: Vec::new(),
             rng: Rng::new(),
+            while_held,
         };
         let thread = std::thread::spawn(move || worker.run(job));
         self.running = Some(Running {
@@ -221,9 +241,11 @@ struct Worker {
     held_keys: Vec<KeyStroke>,
     held_buttons: Vec<MouseButton>,
     rng: Rng,
+    /// Key that keeps the run alive.
+    while_held: Option<u16>,
 }
 
-/// `Err` means the stop signal fired.
+/// `Err` means the run has to end.
 type Step = Result<(), ()>;
 
 impl Worker {
@@ -233,7 +255,9 @@ impl Worker {
             Job::Macro(m) => self.play(&m),
         };
         self.release_all();
+        let released = self.let_go();
         self.update(|s| {
+            s.released = released;
             s.running = false;
             s.starts_at = None;
             s.action = None;
@@ -245,11 +269,31 @@ impl Worker {
         (self.notify)();
     }
 
+    fn let_go(&self) -> bool {
+        self.while_held
+            .is_some_and(|key| !self.device.key_held(key))
+    }
+
     fn sleep(&self, duration: Duration) -> Step {
-        if self.sleeper.sleep(duration, &self.stop) {
-            Ok(())
-        } else {
-            Err(())
+        // The key is polled here rather than reported by the hotkey, which
+        // could get lost and leave the clicker running.
+        let end = Instant::now() + duration;
+        loop {
+            if self.let_go() {
+                return Err(());
+            }
+            let left = end.saturating_duration_since(Instant::now());
+            let step = if self.while_held.is_some() {
+                left.min(POLL)
+            } else {
+                left
+            };
+            if !self.sleeper.sleep(step, &self.stop) {
+                return Err(());
+            }
+            if step == left {
+                return Ok(());
+            }
         }
     }
 
@@ -259,7 +303,7 @@ impl Worker {
         let start = Instant::now();
         let mut held = Duration::ZERO;
         loop {
-            if self.stop.is_set() {
+            if self.stop.is_set() || self.let_go() {
                 return Err(());
             }
             if self.pause.load(Ordering::SeqCst) {
@@ -309,7 +353,7 @@ impl Worker {
     }
 
     fn clicker(&mut self, config: &ClickerConfig) -> Step {
-        if config.start_delay_ms > 0 {
+        if config.start_delay_ms > 0 && self.while_held.is_none() {
             let delay = Duration::from_millis(config.start_delay_ms);
             self.update(|s| s.starts_at = Some(Instant::now() + delay));
             self.sleep(delay)?;
@@ -580,7 +624,7 @@ mod tests {
     use crate::model::Action;
 
     #[derive(Clone, Default)]
-    struct Recording(Arc<Mutex<Vec<String>>>);
+    struct Recording(Arc<Mutex<Vec<String>>>, Arc<AtomicBool>);
 
     impl Recording {
         fn log(&self) -> Vec<String> {
@@ -610,6 +654,9 @@ mod tests {
         fn text(&mut self, text: &str) {
             self.push(format!("text {text}"));
         }
+        fn key_held(&self, _vk: u16) -> bool {
+            !self.1.load(Ordering::SeqCst)
+        }
     }
 
     fn wait_until_done(engine: &Engine) {
@@ -617,6 +664,45 @@ mod tests {
         while engine.active().is_some() {
             assert!(start.elapsed() < Duration::from_secs(10), "engine hangs");
             std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn letting_go_of_the_key_ends_a_held_run() {
+        let device = Recording::default();
+        let mut engine = Engine::new(|| {});
+        let config = ClickerConfig {
+            interval_ms: 5,
+            // Skipped for held runs.
+            start_delay_ms: 60_000,
+            ..ClickerConfig::default()
+        };
+        engine.launch(Job::Clicker(config), device.clone(), Some(117));
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(engine.status().clicks > 0);
+        device.1.store(true, Ordering::SeqCst);
+        wait_until_done(&engine);
+        assert!(engine.status().released);
+        let log = device.log();
+        assert_eq!(log.len() % 2, 0, "a button stayed down");
+    }
+
+    #[test]
+    fn a_held_run_also_ends_in_a_long_interval_and_while_paused() {
+        for pause in [false, true] {
+            let device = Recording::default();
+            let mut engine = Engine::new(|| {});
+            let config = ClickerConfig {
+                interval_ms: 60_000,
+                ..ClickerConfig::default()
+            };
+            engine.launch(Job::Clicker(config), device.clone(), Some(117));
+            std::thread::sleep(Duration::from_millis(50));
+            engine.set_paused(pause);
+            std::thread::sleep(Duration::from_millis(50));
+            device.1.store(true, Ordering::SeqCst);
+            wait_until_done(&engine);
+            assert_eq!(engine.status().clicks, 1);
         }
     }
 

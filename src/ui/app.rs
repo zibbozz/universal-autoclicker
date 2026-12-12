@@ -163,6 +163,8 @@ pub struct App {
     pub engine: Engine,
     pub running: Option<JobId>,
     pub paused: bool,
+    /// The running clicker stops when its hotkey is let go.
+    pub held_run: bool,
     stop_requested: bool,
     pub capture: Option<Capture>,
     pub toast: Option<Toast>,
@@ -235,6 +237,7 @@ impl App {
             engine,
             running: None,
             paused: false,
+            held_run: false,
             stop_requested: false,
             capture: None,
             toast: None,
@@ -581,6 +584,40 @@ impl App {
 
     /// Starts the clicker (`None`) or a macro.
     pub fn start(&mut self, ctx: &egui::Context, target: Option<u64>) {
+        self.launch(ctx, target, None);
+    }
+
+    /// The clicker hotkey was pressed.
+    fn clicker_hotkey(&mut self, ctx: &egui::Context) {
+        // A held run may just have ended without this having noticed.
+        self.check_finished();
+        if !self.settings.hold_to_click {
+            return self.toggle(ctx, None);
+        }
+        if self.running == Some(JobId::Clicker) {
+            // A run started with the button still ends with the hotkey.
+            if !self.held_run {
+                self.stop_run();
+            }
+            return;
+        }
+        let Some(key) = hotkeys::get(&self.settings, Owner::Toggle).and_then(hotkeys::parse) else {
+            return;
+        };
+        let clicker = &self.settings.profiles[self.settings.active_profile].clicker;
+        // Sending the held key itself would look like letting go of it.
+        if matches!(clicker.target, Target::Key(sent) if sent.vk == key.vk) {
+            let text = self.t(
+                "Beim Halten darf der Klicker nicht die Hotkey-Taste drücken.",
+                "While holding, the clicker cannot press the hotkey's key.",
+            );
+            self.show_toast(text.into(), None);
+            return;
+        }
+        self.launch(ctx, None, Some(key.vk));
+    }
+
+    fn launch(&mut self, ctx: &egui::Context, target: Option<u64>, while_held: Option<u16>) {
         if self.busy() {
             let what = match self.running {
                 Some(JobId::Clicker) => self.t("Klicker", "Clicker").to_owned(),
@@ -623,7 +660,11 @@ impl App {
             Job::Clicker(_) => JobId::Clicker,
             Job::Macro(m) => JobId::Macro(m.id),
         });
-        self.engine.start(job);
+        self.held_run = while_held.is_some();
+        match while_held {
+            Some(key) => self.engine.start_while_held(job, key),
+            None => self.engine.start(job),
+        }
     }
 
     pub fn stop_run(&mut self) {
@@ -672,7 +713,7 @@ impl App {
         let status = self.engine.status();
         self.running = None;
         self.paused = false;
-        if job == JobId::Clicker && !self.stop_requested {
+        if job == JobId::Clicker && !self.stop_requested && !status.released {
             let clicker = &self.settings.profiles[self.settings.active_profile].clicker;
             if clicker.limit != Limit::None {
                 let seconds = status.elapsed().as_secs_f32();
@@ -1023,9 +1064,7 @@ impl App {
 
     pub fn owner_name(&self, owner: Owner) -> String {
         match owner {
-            Owner::Toggle => self
-                .t("Klicker starten/stoppen", "Start/stop clicker")
-                .into(),
+            Owner::Toggle => self.toggle_hotkey_label().into(),
             Owner::Record => self
                 .t("Aufnahme starten/beenden", "Start/finish recording")
                 .into(),
@@ -1034,6 +1073,14 @@ impl App {
             Owner::Macro(id) => self
                 .macro_ref(id)
                 .map_or_else(String::new, |m| m.name.clone()),
+        }
+    }
+
+    pub fn toggle_hotkey_label(&self) -> &'static str {
+        if self.settings.hold_to_click {
+            self.t("Klicker (gedrückt halten)", "Clicker (hold)")
+        } else {
+            self.t("Klicker starten/stoppen", "Start/stop clicker")
         }
     }
 
@@ -1156,7 +1203,7 @@ impl App {
         match msg {
             Msg::Hotkey(id) => match self.hotkeys.owner(id) {
                 Some(Owner::Stop) => self.stop_all(ctx),
-                Some(Owner::Toggle) => self.toggle(ctx, None),
+                Some(Owner::Toggle) => self.clicker_hotkey(ctx),
                 Some(Owner::Record) => self.toggle_recording(ctx),
                 Some(Owner::Pause) => self.toggle_pause(),
                 Some(Owner::Macro(id)) => self.toggle(ctx, Some(id)),

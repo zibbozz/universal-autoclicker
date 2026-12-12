@@ -217,6 +217,8 @@ pub struct Settings {
     pub tray_hint_shown: bool,
     /// Shows every clicker option instead of the compact form.
     pub clicker_expert: bool,
+    /// The clicker runs only while its hotkey is held instead of toggling.
+    pub hold_to_click: bool,
     pub profiles: Vec<Profile>,
     pub active_profile: usize,
     pub macros: Vec<Macro>,
@@ -234,6 +236,7 @@ impl Default for Settings {
             always_on_top: false,
             tray_hint_shown: false,
             clicker_expert: false,
+            hold_to_click: false,
             profiles: vec![Profile {
                 name: "Standard".into(),
                 clicker: ClickerConfig::default(),

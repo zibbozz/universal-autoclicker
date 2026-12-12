@@ -152,6 +152,11 @@ pub fn text(text: &str) {
     }
 }
 
+/// True while the key is held.
+pub fn is_down(vk: u16) -> bool {
+    unsafe { GetAsyncKeyState(i32::from(vk)) < 0 }
+}
+
 /// True while any modifier key is physically held.
 pub fn any_modifier_down() -> bool {
     [VK_CONTROL, VK_SHIFT, VK_MENU, VK_LWIN, VK_RWIN]
