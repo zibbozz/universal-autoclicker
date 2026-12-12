@@ -192,6 +192,7 @@ fn visuals(theme: Theme, p: Palette) -> Visuals {
     v.weak_text_color = Some(p.muted);
     v.selection.bg_fill = p.accent_tint;
     v.selection.stroke = Stroke::new(2.0, p.accent);
+    v.hyperlink_color = p.accent;
     v.window_corner_radius = CornerRadius::same(8);
     v.menu_corner_radius = CornerRadius::same(8);
     let shadow = Shadow {

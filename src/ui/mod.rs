@@ -3,6 +3,7 @@
 mod app;
 mod clicker;
 mod macros;
+mod selection;
 mod settings;
 mod shell;
 mod theme;

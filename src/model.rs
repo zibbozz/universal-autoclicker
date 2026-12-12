@@ -189,6 +189,7 @@ pub struct Hotkeys {
     pub toggle: String,
     pub record: String,
     pub stop: String,
+    pub pause: String,
 }
 
 impl Default for Hotkeys {
@@ -197,6 +198,7 @@ impl Default for Hotkeys {
             toggle: "F6".into(),
             record: "F9".into(),
             stop: "control+alt+Escape".into(),
+            pause: "F7".into(),
         }
     }
 }
@@ -211,6 +213,8 @@ pub struct Settings {
     pub record_mouse_path: bool,
     pub close_to_tray: bool,
     pub always_on_top: bool,
+    /// The "still running" notification is shown only once.
+    pub tray_hint_shown: bool,
     pub profiles: Vec<Profile>,
     pub active_profile: usize,
     pub macros: Vec<Macro>,
@@ -226,6 +230,7 @@ impl Default for Settings {
             record_mouse_path: false,
             close_to_tray: true,
             always_on_top: false,
+            tray_hint_shown: false,
             profiles: vec![Profile {
                 name: "Standard".into(),
                 clicker: ClickerConfig::default(),
@@ -239,6 +244,22 @@ impl Default for Settings {
 impl Settings {
     /// Repairs values a hand-edited config file could break.
     pub fn normalize(&mut self) {
+        // Settings from before the pause hotkey may already use its default key.
+        let pause = self.hotkeys.pause.as_str();
+        if [
+            &self.hotkeys.toggle,
+            &self.hotkeys.record,
+            &self.hotkeys.stop,
+        ]
+        .into_iter()
+        .any(|h| h == pause)
+            || self
+                .macros
+                .iter()
+                .any(|m| m.hotkey.as_deref() == Some(pause))
+        {
+            self.hotkeys.pause.clear();
+        }
         if self.profiles.is_empty() {
             self.profiles = Self::default().profiles;
         }
@@ -283,6 +304,19 @@ mod tests {
         assert_ne!(s.macros[0].id, s.macros[1].id);
         assert_eq!(s.macros[0].speed, 1.0);
         assert_eq!(s.macros[1].speed, 10.0);
+    }
+
+    #[test]
+    fn old_settings_keep_their_f7() {
+        let old = r#"{"hotkeys":{"toggle":"F6","record":"F9","stop":"control+alt+Escape"}}"#;
+        let mut s: Settings = serde_json::from_str(old).unwrap();
+        s.normalize();
+        assert_eq!(s.hotkeys.pause, "F7");
+        let used = r#"{"macros":[{"id":1,"hotkey":"F7"}]}"#;
+        let mut s: Settings = serde_json::from_str(used).unwrap();
+        s.normalize();
+        assert_eq!(s.hotkeys.pause, "");
+        assert_eq!(s.macros[0].hotkey.as_deref(), Some("F7"));
     }
 
     #[test]

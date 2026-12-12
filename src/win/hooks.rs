@@ -23,7 +23,9 @@ pub enum Mode {
         mouse_path: bool,
         ignore: Vec<KeyStroke>,
     },
-    /// Swallow the next left click and report where it was. Esc cancels.
+    /// Swallow left clicks and report where they were. Arrows move the pointer
+    /// by single pixels, Enter picks like a click, Shift keeps picking and Esc
+    /// ends the session.
     PickPosition,
     /// Swallow the next key combination and report it. Esc cancels.
     CaptureKey,
@@ -33,6 +35,8 @@ pub enum Mode {
 pub enum HookEvent {
     Raw(RawEvent),
     Picked(Point),
+    /// Picked with Shift held: the user wants to pick more.
+    PickedMore(Point),
     Captured(KeyStroke),
     Cancelled,
 }
@@ -48,7 +52,10 @@ struct State {
     held: Vec<u16>,
     /// Keys whose press was swallowed or ignored, so the release is too.
     suppressed: Vec<u16>,
+    /// Point of a pick whose release is still to come.
     picked: Option<Point>,
+    /// Enter was pressed during position picking.
+    entered: Option<Point>,
     captured: Option<KeyStroke>,
     cancelled: bool,
     done: bool,
@@ -116,17 +123,56 @@ impl State {
                 }
                 false
             }
-            Mode::PickPosition => {
-                if vk != VK_ESCAPE {
-                    return false;
-                }
+            Mode::PickPosition => self.pick_key(vk, stroke.shift, down),
+            Mode::CaptureKey => self.capture(stroke, down),
+        }
+    }
+
+    fn pick_key(&mut self, vk: u16, shift: bool, down: bool) -> bool {
+        match vk {
+            VK_ESCAPE => {
                 if !down && self.cancelled {
                     self.finish(HookEvent::Cancelled);
                 }
                 self.cancelled = down;
                 true
             }
-            Mode::CaptureKey => self.capture(stroke, down),
+            VK_RETURN => {
+                if down {
+                    self.entered = Some(crate::win::input::cursor_pos());
+                    true
+                } else if let Some(point) = self.entered.take() {
+                    self.pick(point);
+                    true
+                } else {
+                    // Pressed before picking began.
+                    false
+                }
+            }
+            _ => match arrow(vk, shift) {
+                Some((dx, dy)) => {
+                    if down {
+                        let p = crate::win::input::cursor_pos();
+                        crate::win::input::move_to(Point {
+                            x: p.x + dx,
+                            y: p.y + dy,
+                        });
+                    }
+                    true
+                }
+                None => false,
+            },
+        }
+    }
+
+    fn pick(&mut self, point: Point) {
+        let shift = [VK_LSHIFT, VK_RSHIFT, VK_SHIFT]
+            .iter()
+            .any(|k| self.held.contains(k));
+        if shift {
+            self.emit(HookEvent::PickedMore(point));
+        } else {
+            self.finish(HookEvent::Picked(point));
         }
     }
 
@@ -217,7 +263,7 @@ impl State {
                 }
                 Some((MouseButton::Left, false)) => match self.picked.take() {
                     Some(picked) => {
-                        self.finish(HookEvent::Picked(picked));
+                        self.pick(picked);
                         true
                     }
                     None => false,
@@ -237,6 +283,18 @@ fn with_state(f: impl FnOnce(&mut State) -> bool) -> bool {
         .unwrap_or_else(|e| e.into_inner())
         .as_mut()
         .is_some_and(f)
+}
+
+/// Pointer step of an arrow key: one pixel, ten with Shift.
+fn arrow(vk: u16, shift: bool) -> Option<(i32, i32)> {
+    let step = if shift { 10 } else { 1 };
+    match vk {
+        VK_LEFT => Some((-step, 0)),
+        VK_RIGHT => Some((step, 0)),
+        VK_UP => Some((0, -step)),
+        VK_DOWN => Some((0, step)),
+        _ => None,
+    }
 }
 
 fn is_modifier(vk: u16) -> bool {
@@ -352,6 +410,7 @@ impl Session {
                 held: held_modifiers(),
                 suppressed: Vec::new(),
                 picked: None,
+                entered: None,
                 captured: None,
                 cancelled: false,
                 done: false,
@@ -429,6 +488,65 @@ fn held_modifiers() -> Vec<u16> {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    fn picking() -> (State, Receiver<HookEvent>) {
+        let (events, receiver) = channel();
+        let state = State {
+            mode: Mode::PickPosition,
+            events,
+            wake: Arc::new(|| {}),
+            started: Instant::now(),
+            accept_injected: false,
+            held: Vec::new(),
+            suppressed: Vec::new(),
+            picked: None,
+            entered: None,
+            captured: None,
+            cancelled: false,
+            done: false,
+        };
+        (state, receiver)
+    }
+
+    fn click(state: &mut State, x: i32) {
+        let at = Point { x, y: 0 };
+        assert!(state.on_mouse(WM_LBUTTONDOWN, at, 0, false));
+        assert!(state.on_mouse(WM_LBUTTONUP, at, 0, false));
+    }
+
+    #[test]
+    fn shift_click_keeps_picking() {
+        let (mut state, events) = picking();
+        assert!(!state.on_key(VK_LSHIFT, 0, false, true));
+        click(&mut state, 1);
+        click(&mut state, 2);
+        assert!(!state.on_key(VK_LSHIFT, 0, false, false));
+        click(&mut state, 3);
+        let got: Vec<_> = events.try_iter().collect();
+        assert_eq!(
+            got,
+            [
+                HookEvent::PickedMore(Point { x: 1, y: 0 }),
+                HookEvent::PickedMore(Point { x: 2, y: 0 }),
+                HookEvent::Picked(Point { x: 3, y: 0 }),
+            ]
+        );
+    }
+
+    #[test]
+    fn escape_cancels_and_a_stray_enter_release_passes() {
+        let (mut state, events) = picking();
+        assert!(!state.on_key(VK_RETURN, 0, false, false));
+        assert!(state.on_key(VK_ESCAPE, 0, false, true));
+        assert!(state.on_key(VK_ESCAPE, 0, false, false));
+        assert_eq!(
+            events.try_iter().collect::<Vec<_>>(),
+            [HookEvent::Cancelled]
+        );
+        assert_eq!(arrow(VK_LEFT, false), Some((-1, 0)));
+        assert_eq!(arrow(VK_DOWN, true), Some((0, 10)));
+        assert_eq!(arrow(VK_F24, true), None);
+    }
 
     /// Uses F24, which no real keyboard or application reacts to.
     #[test]

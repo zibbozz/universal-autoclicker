@@ -12,6 +12,7 @@ use global_hotkey::{GlobalHotKeyEvent, HotKeyState};
 use tray_icon::menu::MenuEvent;
 use tray_icon::{MouseButton as TrayButton, MouseButtonState, TrayIconEvent};
 
+use super::selection::Selection;
 use super::{theme, tray};
 use crate::engine::{Engine, Job, JobId, Status};
 use crate::hotkeys::{self, Owner, Rejected, Warning};
@@ -23,6 +24,7 @@ use crate::model::{
 use crate::recorder::{self, RawEvent};
 use crate::storage;
 use crate::win::hooks::{HookEvent, Mode, Session};
+use crate::win::overlay::Overlay;
 use crate::win::system;
 
 const SAVE_DELAY: Duration = Duration::from_millis(500);
@@ -75,6 +77,8 @@ pub enum Capture {
     Pick {
         session: Session,
         target: PickTarget,
+        /// Removed with the capture, whatever ends it.
+        overlay: Option<Overlay>,
     },
     Key {
         session: Session,
@@ -118,7 +122,7 @@ pub enum Blocked {
 
 #[derive(Default)]
 pub struct Editor {
-    pub selected: Option<usize>,
+    pub selection: Selection,
     pub expanded: Option<usize>,
     /// Start indices of opened mouse path groups.
     pub open_groups: HashSet<usize>,
@@ -147,9 +151,12 @@ pub struct App {
     pub target: Option<u64>,
     pub editor: Editor,
     pub profile_rename: Option<String>,
+    /// Marked entries of the clicker's position list.
+    pub marked_positions: Selection,
 
     pub engine: Engine,
     pub running: Option<JobId>,
+    pub paused: bool,
     stop_requested: bool,
     pub capture: Option<Capture>,
     pub toast: Option<Toast>,
@@ -163,6 +170,8 @@ pub struct App {
     focused: bool,
     applied: Option<(ThemeChoice, Motion)>,
     on_top: Option<bool>,
+    /// The window made room for the pick overlay and has to come back.
+    pick_hid: bool,
     pub german: bool,
     system_german: bool,
     system_motion: bool,
@@ -209,8 +218,10 @@ impl App {
             target: None,
             editor: Editor::default(),
             profile_rename: None,
+            marked_positions: Selection::default(),
             engine,
             running: None,
+            paused: false,
             stop_requested: false,
             capture: None,
             toast: None,
@@ -223,6 +234,7 @@ impl App {
             focused: true,
             applied: None,
             on_top: None,
+            pick_hid: false,
             german: system_german,
             system_german,
             system_motion: system::animations_enabled(),
@@ -308,6 +320,7 @@ impl App {
         self.cancel_key_capture();
         self.note = None;
         self.profile_rename = None;
+        self.marked_positions.clear();
         self.view = view;
         self.view_since = Instant::now();
     }
@@ -327,7 +340,7 @@ impl App {
             Undo::Actions(id, actions) => {
                 if let Some(m) = self.macro_mut(id) {
                     m.actions = actions;
-                    self.editor.selected = None;
+                    self.editor.selection.clear();
                     self.editor.expanded = None;
                 }
             }
@@ -537,11 +550,12 @@ impl App {
         }
         if let Some(blocked) = self.blocked(target) {
             let text = self.blocked_text(blocked);
-            self.show_toast(text, None);
-            // A hidden window cannot show the reason.
-            if self.hidden {
+            // A hidden window cannot show the reason, so Windows has to.
+            let title = self.t("Start nicht möglich", "Cannot start");
+            if self.hidden && !self.notify(title, &text) {
                 self.show_window(ctx);
             }
+            self.show_toast(text, None);
             return;
         }
         let job = match target {
@@ -557,6 +571,7 @@ impl App {
         };
         self.cancel_key_capture();
         self.stop_requested = false;
+        self.paused = false;
         self.editor.follow = true;
         self.running = Some(match &job {
             Job::Clicker(_) => JobId::Clicker,
@@ -569,6 +584,19 @@ impl App {
         self.stop_requested = true;
         self.engine.stop();
         self.running = None;
+        self.paused = false;
+    }
+
+    /// True once a run is past its start delay, so it can be held.
+    pub fn pausable(&self) -> bool {
+        self.running.is_some() && self.status().started.is_some()
+    }
+
+    pub fn toggle_pause(&mut self) {
+        if self.pausable() {
+            self.paused = !self.paused;
+            self.engine.set_paused(self.paused);
+        }
     }
 
     pub fn stop_all(&mut self, ctx: &egui::Context) {
@@ -597,10 +625,11 @@ impl App {
         }
         let status = self.engine.status();
         self.running = None;
+        self.paused = false;
         if job == JobId::Clicker && !self.stop_requested {
             let clicker = &self.settings.profiles[self.settings.active_profile].clicker;
             if clicker.limit != Limit::None {
-                let seconds = status.started.map_or(0.0, |s| s.elapsed().as_secs_f32());
+                let seconds = status.elapsed().as_secs_f32();
                 let text = if self.german {
                     format!("Fertig: {} Klicks in {seconds:.1} s.", status.clicks)
                 } else {
@@ -644,7 +673,7 @@ impl App {
             return;
         }
         self.cancel_key_capture();
-        let ignore = [Owner::Toggle, Owner::Record, Owner::Stop]
+        let ignore = [Owner::Toggle, Owner::Record, Owner::Pause, Owner::Stop]
             .into_iter()
             .chain(self.settings.macros.iter().map(|m| Owner::Macro(m.id)))
             .filter_map(|o| hotkeys::get(&self.settings, o).and_then(hotkeys::parse))
@@ -671,7 +700,10 @@ impl App {
         });
         let at = self
             .editor
-            .selected
+            .selection
+            .items()
+            .last()
+            .copied()
             .filter(|_| self.view == View::Editor(id));
         self.set_view(View::Editor(id));
         let mut before = self.macro_ref(id).map_or(Vec::new(), |m| m.actions.clone());
@@ -718,7 +750,7 @@ impl App {
             m.actions = r.before.into_iter().chain(new).chain(r.after).collect();
         }
         self.editor.history.push(old.clone());
-        self.editor.selected = Some(start);
+        self.editor.selection.set(start, 1);
         self.editor.scroll_to = Some(start);
         let text = match (count, self.german) {
             (1, true) => "1 Aktion aufgenommen".to_owned(),
@@ -737,12 +769,55 @@ impl App {
         let Some(session) = self.start_session(ctx, Mode::PickPosition) else {
             return;
         };
-        ctx.send_viewport_cmd(ViewportCommand::WindowLevel(WindowLevel::AlwaysOnTop));
-        self.capture = Some(Capture::Pick { session, target });
+        let hints = [
+            self.t("Klick oder Enter: übernehmen", "Click or Enter: take it"),
+            if target == PickTarget::NewPosition {
+                self.t("Mit Umschalt: weitere Position", "With Shift: add more")
+            } else {
+                ""
+            },
+            self.t(
+                "Pfeile: 1 px, mit Umschalt 10 px",
+                "Arrows: 1 px, with Shift 10 px",
+            ),
+            self.t("Esc: beenden", "Esc: finish"),
+        ];
+        let hints = hints
+            .into_iter()
+            .filter(|h| !h.is_empty())
+            .map(str::to_owned)
+            .collect();
+        let overlay = Overlay::show(self.markers(target), hints);
+        // Hiding is safe only while the tray icon can bring the window back.
+        if overlay.is_some() && self.tray.is_some() {
+            self.pick_hid = true;
+            ctx.send_viewport_cmd(ViewportCommand::Visible(false));
+        } else {
+            ctx.send_viewport_cmd(ViewportCommand::WindowLevel(WindowLevel::AlwaysOnTop));
+        }
+        self.capture = Some(Capture::Pick {
+            session,
+            target,
+            overlay,
+        });
+    }
+
+    /// Positions the overlay shows: the list of the clicker.
+    fn markers(&self, target: PickTarget) -> Vec<Point> {
+        match target {
+            PickTarget::Action(..) => Vec::new(),
+            _ => self.settings.profiles[self.settings.active_profile]
+                .clicker
+                .positions
+                .clone(),
+        }
     }
 
     fn end_pick(&mut self, ctx: &egui::Context) {
         self.capture = None;
+        if std::mem::take(&mut self.pick_hid) {
+            self.show_window(ctx);
+        }
         let level = self.window_level();
         ctx.send_viewport_cmd(ViewportCommand::WindowLevel(level));
     }
@@ -908,6 +983,7 @@ impl App {
             Owner::Record => self
                 .t("Aufnahme starten/beenden", "Start/finish recording")
                 .into(),
+            Owner::Pause => self.t("Pausieren/fortsetzen", "Pause/resume").into(),
             Owner::Stop => self.t("Not-Stopp", "Emergency stop").into(),
             Owner::Macro(id) => self
                 .macro_ref(id)
@@ -945,15 +1021,36 @@ impl App {
                 }
                 ctx.request_repaint_after(Duration::from_millis(100));
             }
-            Some(Capture::Pick { session, target }) => {
-                let (event, target) = (session.try_recv(), *target);
-                match event {
-                    Some(HookEvent::Picked(point)) => {
-                        self.end_pick(ctx);
-                        self.picked(target, point);
+            Some(Capture::Pick { target, .. }) => {
+                let target = *target;
+                // Several picks can arrive between two frames.
+                loop {
+                    let event = match &self.capture {
+                        Some(Capture::Pick { session, .. }) => session.try_recv(),
+                        _ => None,
+                    };
+                    match event {
+                        Some(HookEvent::PickedMore(point)) if target == PickTarget::NewPosition => {
+                            self.picked(target, point);
+                            let markers = self.markers(target);
+                            if let Some(Capture::Pick {
+                                overlay: Some(overlay),
+                                ..
+                            }) = &self.capture
+                            {
+                                overlay.set_markers(markers);
+                            }
+                        }
+                        Some(HookEvent::Picked(point) | HookEvent::PickedMore(point)) => {
+                            self.end_pick(ctx);
+                            self.picked(target, point);
+                        }
+                        Some(HookEvent::Cancelled) => self.end_pick(ctx),
+                        _ => break,
                     }
-                    Some(HookEvent::Cancelled) => self.end_pick(ctx),
-                    _ => ctx.request_repaint_after(Duration::from_millis(33)),
+                }
+                if self.capture.is_some() {
+                    ctx.request_repaint_after(Duration::from_millis(33));
                 }
             }
             Some(Capture::Key { session, field }) => {
@@ -984,6 +1081,21 @@ impl App {
         self.cancel_key_capture();
         self.hidden = true;
         ctx.send_viewport_cmd(ViewportCommand::Visible(false));
+        if !self.settings.tray_hint_shown {
+            let title = self.t(
+                "Universal Autoclicker läuft weiter",
+                "Universal Autoclicker is still running",
+            );
+            let text = self.t(
+                "Die Hotkeys bleiben aktiv. Beenden kannst du über das Symbol im Infobereich.",
+                "Your hotkeys stay active. Quit from the icon in the notification area.",
+            );
+            self.settings.tray_hint_shown = self.notify(title, text);
+        }
+    }
+
+    fn notify(&self, title: &str, text: &str) -> bool {
+        self.tray.as_ref().is_some_and(|t| t.notify(title, text))
     }
 
     fn quit(&mut self, ctx: &egui::Context) {
@@ -1000,6 +1112,7 @@ impl App {
                 Some(Owner::Stop) => self.stop_all(ctx),
                 Some(Owner::Toggle) => self.toggle(ctx, None),
                 Some(Owner::Record) => self.toggle_recording(ctx),
+                Some(Owner::Pause) => self.toggle_pause(),
                 Some(Owner::Macro(id)) => self.toggle(ctx, Some(id)),
                 None => {}
             },
@@ -1021,6 +1134,7 @@ impl App {
             "clicker" => self.toggle(ctx, None),
             "record" => self.toggle_recording(ctx),
             "stop" => self.stop_all(ctx),
+            "pause" => self.toggle_pause(),
             "macros" => {
                 self.set_view(View::Macros);
                 self.show_window(ctx);
@@ -1073,6 +1187,11 @@ impl App {
                     }
                 }
             };
+            let what = if self.paused {
+                format!("{what}, {}", self.t("pausiert", "paused"))
+            } else {
+                what
+            };
             (Mark::Run, what)
         } else if estop_off {
             (
@@ -1091,6 +1210,9 @@ impl App {
             clicker_running: self.running == Some(JobId::Clicker),
             macro_running: matches!(self.running, Some(JobId::Macro(_))),
             recording,
+            paused: self.paused,
+            pausable: self.pausable(),
+            pause_key: label(&self.settings.hotkeys.pause),
             macros: self
                 .settings
                 .macros
@@ -1188,7 +1310,8 @@ impl App {
             self.hide_window(ctx);
         }
         if self.running.is_some() {
-            ctx.request_repaint_after(Duration::from_millis(if self.hidden { 200 } else { 33 }));
+            let slow = self.hidden || self.paused;
+            ctx.request_repaint_after(Duration::from_millis(if slow { 200 } else { 33 }));
         }
     }
 

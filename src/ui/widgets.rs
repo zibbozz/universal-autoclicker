@@ -142,6 +142,46 @@ pub fn transport_button(ui: &mut Ui, rect: Rect, kind: Transport, label: &str) -
     response
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Secondary {
+    Pause,
+    Stop,
+}
+
+/// The square button beside the transport button.
+pub fn secondary_button(ui: &mut Ui, rect: Rect, kind: Secondary, label: &str) -> Response {
+    let p = palette(ui);
+    let response = ui.interact(rect, Id::unique("secondary"), Sense::click());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label));
+    let fill = if response.hovered() {
+        p.surface_3
+    } else {
+        p.surface
+    };
+    ui.painter().rect(
+        rect,
+        6.0,
+        fill,
+        Stroke::new(1.0, p.border),
+        StrokeKind::Inside,
+    );
+    let center = rect.center();
+    match kind {
+        Secondary::Pause => {
+            for dx in [-3.5, 3.5] {
+                let bar = Rect::from_center_size(center + vec2(dx, 0.0), vec2(4.0, 12.0));
+                ui.painter().rect_filled(bar, 1.0, p.text);
+            }
+        }
+        Secondary::Stop => {
+            let square = Rect::from_center_size(center, vec2(11.0, 11.0));
+            ui.painter().rect_filled(square, 2.0, p.text);
+        }
+    }
+    focus_ring(ui, &response);
+    response.on_hover_text(label)
+}
+
 /// Two or three exclusive options with a sliding highlight.
 pub fn segmented(ui: &mut Ui, id: &str, labels: &[&str], selected: &mut usize) -> bool {
     let p = palette(ui);

@@ -2,5 +2,6 @@
 
 pub mod hooks;
 pub mod input;
+pub mod overlay;
 pub mod system;
 pub mod timer;

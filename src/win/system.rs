@@ -1,7 +1,7 @@
 //! Small queries about the desktop, and the single instance guard.
 
 use windows_sys::Win32::Foundation::{
-    ERROR_ALREADY_EXISTS, GetLastError, HANDLE, POINT, RECT, WAIT_OBJECT_0,
+    ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND, POINT, RECT, WAIT_OBJECT_0,
 };
 use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
 use windows_sys::Win32::System::Threading::{
@@ -9,6 +9,9 @@ use windows_sys::Win32::System::Threading::{
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyNameTextW, MAPVK_VK_TO_VSC_EX, MapVirtualKeyW,
+};
+use windows_sys::Win32::UI::Shell::{
+    NIF_INFO, NIIF_USER, NIM_MODIFY, NOTIFYICONDATAW, Shell_NotifyIconW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
@@ -129,6 +132,29 @@ pub fn taskbar_is_light() -> bool {
         )
     };
     status == 0 && value == 1
+}
+
+/// Shows a Windows notification on the notification area icon owned by `window`.
+pub fn notify(window: isize, title: &str, text: &str) -> bool {
+    fn fill(out: &mut [u16], value: &str) {
+        let max = out.len() - 1;
+        for (slot, unit) in out[..max].iter_mut().zip(value.encode_utf16()) {
+            *slot = unit;
+        }
+    }
+    let mut data: NOTIFYICONDATAW = unsafe { std::mem::zeroed() };
+    data.cbSize = size_of::<NOTIFYICONDATAW>() as u32;
+    data.hWnd = window as HWND;
+    data.uFlags = NIF_INFO;
+    data.dwInfoFlags = NIIF_USER;
+    fill(&mut data.szInfoTitle, title);
+    fill(&mut data.szInfo, text);
+    // The tray library does not reveal its icon id. Its hidden window owns
+    // exactly one icon, so only the right id is accepted.
+    (1..=16).any(|id| {
+        data.uID = id;
+        unsafe { Shell_NotifyIconW(NIM_MODIFY, &data) != 0 }
+    })
 }
 
 /// The layout-dependent key name Windows reports, e.g. for umlaut keys.

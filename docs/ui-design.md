@@ -1798,7 +1798,8 @@ Entscheidungen, die hier getroffen wurden und die der Auftraggeber bestätigen s
 5. **Schrift** IBM Plex statt Segoe UI. Der Wechsel wäre eine Zeile in der Schrifteinrichtung, die
    Breitenrechnung bliebe gültig, weil Segoe UI schmaler läuft.
 6. **Vorlauf** gilt auch beim Start per Hotkey, weil er im Profil steht (`start_delay_ms`).
-7. **Keine Pause** in 0.1.
+7. **Keine Pause** in 0.1. Seit 0.2 vorhanden, ebenso Mehrfachauswahl, Pick-Overlay und der
+   Hinweis beim ersten Verbergen. Während des Overlays ist das Fenster verborgen.
 
 Technische Risiken, jeweils früh mit einem kleinen Versuch klären
 

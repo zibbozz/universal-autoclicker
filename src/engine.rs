@@ -1,5 +1,6 @@
 //! Runs the clicker or a macro on a worker thread.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -13,6 +14,8 @@ use crate::win::timer::{Sleeper, StopSignal};
 
 /// How long a simulated press is held; some games miss zero-length presses.
 const HOLD: Duration = Duration::from_millis(10);
+/// How often a waiting worker looks for a pause request.
+const POLL: Duration = Duration::from_millis(20);
 
 /// Output side of the engine, replaceable in tests.
 pub trait Device: Send {
@@ -22,6 +25,10 @@ pub trait Device: Send {
     fn key(&mut self, key: KeyStroke, down: bool);
     fn scroll(&mut self, vertical: i32, horizontal: i32);
     fn text(&mut self, text: &str);
+    /// True while the user still holds Ctrl, Alt, Shift or Win.
+    fn modifiers_down(&self) -> bool {
+        false
+    }
     /// True while a mouse click would hit our own window.
     fn blocked(&self) -> bool {
         false
@@ -48,6 +55,9 @@ impl Device for SystemDevice {
     }
     fn text(&mut self, text: &str) {
         input::text(text);
+    }
+    fn modifiers_down(&self) -> bool {
+        input::any_modifier_down()
     }
     fn blocked(&self) -> bool {
         crate::win::system::cursor_over_own_window()
@@ -79,12 +89,29 @@ pub struct Status {
     pub position: usize,
     /// The clicker waits because the pointer is over our own window.
     pub blocked: bool,
+    /// Set while the run is paused. `started` and `action_started` are moved
+    /// forward on resume, so elapsed times never include a pause.
+    pub paused_at: Option<Instant>,
+}
+
+impl Status {
+    /// The current time, standing still during a pause.
+    pub fn now(&self) -> Instant {
+        self.paused_at.unwrap_or_else(Instant::now)
+    }
+
+    /// Run time without pauses.
+    pub fn elapsed(&self) -> Duration {
+        self.started
+            .map_or(Duration::ZERO, |s| self.now().saturating_duration_since(s))
+    }
 }
 
 type Notify = Arc<dyn Fn() + Send + Sync>;
 
 struct Running {
     stop: Arc<StopSignal>,
+    pause: Arc<AtomicBool>,
     status: Arc<Mutex<Status>>,
     thread: JoinHandle<()>,
     job: JobId,
@@ -125,9 +152,11 @@ impl Engine {
             running: true,
             ..Status::default()
         }));
+        let pause = Arc::new(AtomicBool::new(false));
         let worker = Worker {
             device: Box::new(device),
             stop: stop.clone(),
+            pause: pause.clone(),
             status: status.clone(),
             notify: self.notify.clone(),
             sleeper: Sleeper::new(),
@@ -138,10 +167,18 @@ impl Engine {
         let thread = std::thread::spawn(move || worker.run(job));
         self.running = Some(Running {
             stop,
+            pause,
             status,
             thread,
             job: id,
         });
+    }
+
+    /// Holds or continues the run. Held keys and buttons are released meanwhile.
+    pub fn set_paused(&mut self, paused: bool) {
+        if let Some(running) = &self.running {
+            running.pause.store(paused, Ordering::SeqCst);
+        }
     }
 
     /// Stops the worker and waits until it has released every held key and button.
@@ -177,6 +214,7 @@ impl Drop for Engine {
 struct Worker {
     device: Box<dyn Device>,
     stop: Arc<StopSignal>,
+    pause: Arc<AtomicBool>,
     status: Arc<Mutex<Status>>,
     notify: Notify,
     sleeper: Sleeper,
@@ -215,6 +253,61 @@ impl Worker {
         }
     }
 
+    /// Waits for `duration`, not counting pauses, and holds while paused.
+    /// Returns how long it was held.
+    fn wait(&mut self, duration: Duration) -> Result<Duration, ()> {
+        let start = Instant::now();
+        let mut held = Duration::ZERO;
+        loop {
+            if self.stop.is_set() {
+                return Err(());
+            }
+            if self.pause.load(Ordering::SeqCst) {
+                held += self.hold()?;
+            }
+            let left = duration.saturating_sub(start.elapsed().saturating_sub(held));
+            if left.is_zero() {
+                return Ok(held);
+            }
+            self.sleep(left.min(POLL))?;
+        }
+    }
+
+    /// Releases everything, waits for the resume and presses it again.
+    fn hold(&mut self) -> Result<Duration, ()> {
+        let since = Instant::now();
+        let keys = self.held_keys.clone();
+        let buttons = self.held_buttons.clone();
+        self.release_all();
+        self.update(|s| s.paused_at = Some(since));
+        while self.pause.load(Ordering::SeqCst) {
+            self.sleep(POLL)?;
+        }
+        // A resume hotkey's modifiers would combine with the injected input.
+        self.wait_for_modifiers()?;
+        keys.into_iter().for_each(|k| self.key_down(k));
+        if !self.device.blocked() {
+            buttons.into_iter().for_each(|b| self.button_down(b));
+        }
+        let held = since.elapsed();
+        self.update(|s| {
+            s.paused_at = None;
+            s.started = s.started.map(|t| t + held);
+            s.action_started = s.action_started.map(|t| t + held);
+        });
+        Ok(held)
+    }
+
+    fn wait_for_modifiers(&self) -> Step {
+        for _ in 0..200 {
+            if !self.device.modifiers_down() {
+                break;
+            }
+            self.sleep(Duration::from_millis(10))?;
+        }
+        Ok(())
+    }
+
     fn clicker(&mut self, config: &ClickerConfig) -> Step {
         if config.start_delay_ms > 0 {
             let delay = Duration::from_millis(config.start_delay_ms);
@@ -226,7 +319,7 @@ impl Worker {
             s.starts_at = None;
             s.started = Some(started);
         });
-        let deadline = match config.limit {
+        let mut deadline = match config.limit {
             Limit::Seconds(secs) => started.checked_add(Duration::from_secs(secs)),
             _ => None,
         };
@@ -235,6 +328,10 @@ impl Worker {
         let mut next = started;
         let mut clicks = 0u64;
         loop {
+            // Also the place to pause when the interval is shorter than a click.
+            let held = self.wait(Duration::ZERO)?;
+            next += held;
+            deadline = deadline.map(|d| d + held);
             if matches!(config.limit, Limit::Count(n) if clicks >= n)
                 || deadline.is_some_and(|d| Instant::now() >= d)
             {
@@ -255,7 +352,8 @@ impl Worker {
             // Clicking our own window would press Stop or change settings.
             if matches!(config.target, Target::Mouse(_)) && self.device.blocked() {
                 self.update(|s| s.blocked = true);
-                self.sleep(Duration::from_millis(interval.max(50)))?;
+                let held = self.wait(Duration::from_millis(interval.max(50)))?;
+                deadline = deadline.map(|d| d + held);
                 next = Instant::now();
                 continue;
             }
@@ -281,18 +379,15 @@ impl Worker {
             if let Some(deadline) = deadline {
                 wait = wait.min(deadline.saturating_duration_since(now));
             }
-            self.sleep(wait)?;
+            let held = self.wait(wait)?;
+            next += held;
+            deadline = deadline.map(|d| d + held);
         }
     }
 
     fn play(&mut self, m: &Macro) -> Step {
         // The macro hotkey's modifiers would otherwise combine with the injected input.
-        for _ in 0..200 {
-            if !input::any_modifier_down() {
-                break;
-            }
-            self.sleep(Duration::from_millis(10))?;
-        }
+        self.wait_for_modifiers()?;
         self.update(|s| s.started = Some(Instant::now()));
         if !m.actions.iter().any(|a| a.enabled) {
             return Ok(());
@@ -304,9 +399,8 @@ impl Worker {
                 if !action.enabled {
                     continue;
                 }
-                if self.stop.is_set() {
-                    return Err(());
-                }
+                // Stops or pauses even between actions that never sleep.
+                self.wait(Duration::ZERO)?;
                 let duration = match action.kind {
                     ActionKind::Wait { ms, jitter_ms } => {
                         scaled(self.rng.jitter(ms, jitter_ms), speed)
@@ -340,7 +434,9 @@ impl Worker {
                 }
             }
             ActionKind::Key { key, mode } => self.press(*key, *mode)?,
-            ActionKind::Wait { .. } => self.sleep(duration)?,
+            ActionKind::Wait { .. } => {
+                self.wait(duration)?;
+            }
             ActionKind::Move { to, .. } => self.glide(*to, duration)?,
             ActionKind::Scroll {
                 vertical,
@@ -354,7 +450,7 @@ impl Worker {
     fn glide(&mut self, to: Point, duration: Duration) -> Step {
         const STEP: Duration = Duration::from_millis(8);
         let from = self.device.cursor_pos();
-        let start = Instant::now();
+        let mut start = Instant::now();
         while start.elapsed() < duration {
             let t = start.elapsed().as_secs_f64() / duration.as_secs_f64();
             let lerp = |a: i32, b: i32| (f64::from(a) + f64::from(b - a) * t).round() as i32;
@@ -362,7 +458,7 @@ impl Worker {
                 x: lerp(from.x, to.x),
                 y: lerp(from.y, to.y),
             });
-            self.sleep(STEP.min(duration.saturating_sub(start.elapsed())))?;
+            start += self.wait(STEP.min(duration.saturating_sub(start.elapsed())))?;
         }
         self.device.move_to(to);
         Ok(())
@@ -614,6 +710,97 @@ mod tests {
         engine.stop();
         let log = device.log();
         assert_eq!(log[3..], ["Right false", "key 65 false", "key 160 false"]);
+    }
+
+    fn until(what: impl Fn() -> bool) {
+        let start = Instant::now();
+        while !what() {
+            assert!(start.elapsed() < Duration::from_secs(5), "timed out");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn holding_macro() -> Macro {
+        Macro {
+            id: 1,
+            actions: vec![
+                Action::new(ActionKind::Key {
+                    key: KeyStroke {
+                        vk: 65,
+                        ..KeyStroke::default()
+                    },
+                    mode: PressMode::Down,
+                }),
+                Action::new(ActionKind::Wait {
+                    ms: 200,
+                    jitter_ms: 0,
+                }),
+                Action::new(ActionKind::Text {
+                    text: "done".into(),
+                }),
+            ],
+            ..Macro::default()
+        }
+    }
+
+    #[test]
+    fn pause_releases_and_resume_presses_again() {
+        let device = Recording::default();
+        let mut engine = Engine::new(|| {});
+        engine.start_with(Job::Macro(holding_macro()), device.clone());
+        until(|| engine.status().action == Some(1));
+        engine.set_paused(true);
+        until(|| engine.status().paused_at.is_some());
+        let before = engine.status().action_started.unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(device.log(), ["key 65 true", "key 65 false"]);
+        engine.set_paused(false);
+        wait_until_done(&engine);
+        assert_eq!(
+            device.log(),
+            [
+                "key 65 true",
+                "key 65 false",
+                "key 65 true",
+                "text done",
+                "key 65 false"
+            ]
+        );
+        assert!(before.elapsed() >= Duration::from_millis(300));
+    }
+
+    #[test]
+    fn stop_works_while_paused() {
+        let mut engine = Engine::new(|| {});
+        engine.start_with(Job::Macro(holding_macro()), Recording::default());
+        engine.set_paused(true);
+        until(|| engine.status().paused_at.is_some());
+        let start = Instant::now();
+        engine.stop();
+        assert!(start.elapsed() < Duration::from_secs(1));
+    }
+
+    #[test]
+    fn a_pause_extends_the_time_limit() {
+        let device = Recording::default();
+        let mut engine = Engine::new(|| {});
+        let config = ClickerConfig {
+            interval_ms: 100,
+            limit: Limit::Seconds(1),
+            ..ClickerConfig::default()
+        };
+        let start = Instant::now();
+        engine.start_with(Job::Clicker(config), device.clone());
+        until(|| engine.status().clicks >= 1);
+        engine.set_paused(true);
+        until(|| engine.status().paused_at.is_some());
+        let count = device.log().len();
+        std::thread::sleep(Duration::from_millis(600));
+        assert_eq!(device.log().len(), count);
+        engine.set_paused(false);
+        wait_until_done(&engine);
+        assert!(start.elapsed() >= Duration::from_millis(1550));
+        assert!((9..=11).contains(&engine.status().clicks));
     }
 
     #[test]

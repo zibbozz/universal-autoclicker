@@ -152,6 +152,7 @@ pub fn label_of(config: &str, german: bool) -> String {
 pub enum Owner {
     Toggle,
     Record,
+    Pause,
     Stop,
     Macro(u64),
 }
@@ -161,6 +162,7 @@ pub fn get(settings: &Settings, owner: Owner) -> Option<&str> {
         Owner::Toggle => settings.hotkeys.toggle.as_str(),
         Owner::Record => settings.hotkeys.record.as_str(),
         Owner::Stop => settings.hotkeys.stop.as_str(),
+        Owner::Pause => settings.hotkeys.pause.as_str(),
         Owner::Macro(id) => settings
             .macros
             .iter()
@@ -176,6 +178,7 @@ pub fn set(settings: &mut Settings, owner: Owner, value: Option<String>) {
         Owner::Toggle => settings.hotkeys.toggle = value.unwrap_or_default(),
         Owner::Record => settings.hotkeys.record = value.unwrap_or_default(),
         Owner::Stop => settings.hotkeys.stop = value.unwrap_or_default(),
+        Owner::Pause => settings.hotkeys.pause = value.unwrap_or_default(),
         Owner::Macro(id) => {
             if let Some(m) = settings.macros.iter_mut().find(|m| m.id == id) {
                 m.hotkey = value;
@@ -186,7 +189,7 @@ pub fn set(settings: &mut Settings, owner: Owner, value: Option<String>) {
 
 fn owners(settings: &Settings) -> impl Iterator<Item = Owner> + '_ {
     // The emergency stop comes first so nothing else can take its combination.
-    [Owner::Stop, Owner::Toggle, Owner::Record]
+    [Owner::Stop, Owner::Toggle, Owner::Record, Owner::Pause]
         .into_iter()
         .chain(settings.macros.iter().map(|m| Owner::Macro(m.id)))
 }

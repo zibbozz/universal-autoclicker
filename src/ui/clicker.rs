@@ -1,9 +1,10 @@
 //! The clicker view: profile, input, interval, positions, start and end.
 
-use eframe::egui::{self, Align, Align2, Layout, Stroke, Ui, vec2};
+use eframe::egui::{self, Align, Align2, Id, Key, Layout, Modifiers, Sense, Stroke, Ui, vec2};
 use egui_phosphor::regular as icons;
 
 use super::app::{App, KeyField, PickTarget, Undo};
+use super::selection;
 use super::theme::{self, palette};
 use super::widgets::{self, form_row, hint, segmented};
 use crate::engine::JobId;
@@ -291,11 +292,19 @@ impl App {
         if !c.use_positions {
             return;
         }
+        // The marks belong to one profile's list.
+        let profile = self.settings.active_profile;
+        let id = Id::unique("marked_profile");
+        if ui.data(|d| d.get_temp::<usize>(id)) != Some(profile) {
+            ui.data_mut(|d| d.insert_temp(id, profile));
+            self.marked_positions.clear();
+        }
         let p = palette(ui);
         let status = self.status();
         let active =
             (self.running == Some(JobId::Clicker) && status.clicks > 0).then_some(status.position);
         let mut remove = None;
+        let mut remove_marked = false;
         let mut swap = None;
         let mut pick = None;
         egui::Frame::new()
@@ -323,6 +332,23 @@ impl App {
                 for (i, point) in c.positions.iter_mut().enumerate() {
                     let row = ui.available_rect_before_wrap();
                     let row = egui::Rect::from_min_size(row.min, vec2(row.width(), 32.0));
+                    // Behind the fields, so they keep their own clicks.
+                    let click = ui.interact(row, Id::unique(("position", i)), Sense::click());
+                    if click.clicked() && !locked {
+                        let modifiers = ui.input(|input| input.modifiers);
+                        if modifiers.shift {
+                            self.marked_positions.extend(i, 1);
+                        } else if modifiers.command {
+                            self.marked_positions.toggle(i, 1);
+                        } else if self.marked_positions.is_only(i, 1) {
+                            self.marked_positions.clear();
+                        } else {
+                            self.marked_positions.set(i, 1);
+                        }
+                    }
+                    if self.marked_positions.contains(i) {
+                        widgets::fill_row(ui, row, p.surface_3);
+                    }
                     if active == Some(i) {
                         widgets::fill_row(ui, row, p.accent_tint);
                         ui.painter().rect_filled(
@@ -402,15 +428,39 @@ impl App {
                 }
             });
         ui.add_enabled_ui(!locked, |ui| {
-            let label = format!(
-                "{} {}",
-                icons::CROSSHAIR_SIMPLE,
-                self.t("Position wählen", "Pick position")
-            );
-            if ui.button(label).clicked() {
-                pick = Some(PickTarget::NewPosition);
-            }
+            ui.horizontal(|ui| {
+                let label = format!(
+                    "{} {}",
+                    icons::CROSSHAIR_SIMPLE,
+                    self.t("Position wählen", "Pick position")
+                );
+                if ui.button(label).clicked() {
+                    pick = Some(PickTarget::NewPosition);
+                }
+                let marked = self.marked_positions.len();
+                if marked > 0 {
+                    let label = format!(
+                        "{} {} ({marked})",
+                        icons::TRASH,
+                        self.t("Ausgewählte entfernen", "Remove selected")
+                    );
+                    remove_marked = ui.button(label).clicked();
+                }
+            });
         });
+        // Keys only act on the list while no field has the keyboard.
+        if !locked
+            && self.marked_positions.len() > 0
+            && ui.ctx().memory(|m| m.focused().is_none())
+            && !egui::Popup::is_any_open(ui.ctx())
+        {
+            if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Delete)) {
+                remove_marked = true;
+            }
+            if ui.input_mut(|i| i.consume_key(Modifiers::CTRL, Key::A)) {
+                self.marked_positions.all(c.positions.len());
+            }
+        }
         hint(
             ui,
             self.t(
@@ -420,8 +470,27 @@ impl App {
         );
         if let Some((a, b)) = swap {
             c.positions.swap(a, b);
+            self.marked_positions.clear();
+        }
+        if remove_marked {
+            let index = self.settings.active_profile;
+            let mut old = c.clone();
+            old.use_positions = true;
+            let items = self.marked_positions.items();
+            let before = c.positions.len();
+            selection::remove(&mut c.positions, &items);
+            let n = before - c.positions.len();
+            self.marked_positions.clear();
+            let text = match (n, self.german) {
+                (1, true) => "Position entfernt".to_owned(),
+                (1, false) => "Position removed".to_owned(),
+                (n, true) => format!("{n} Positionen entfernt"),
+                (n, false) => format!("{n} positions removed"),
+            };
+            self.show_toast(text, Some(Undo::Clicker(index, Box::new(old))));
         }
         if let Some(i) = remove {
+            self.marked_positions.clear();
             let point = c.positions.remove(i);
             let text = self.t("Position entfernt", "Position removed");
             self.show_toast(

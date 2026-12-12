@@ -187,6 +187,7 @@ impl App {
                 Owner::Record,
                 self.t("Aufnahme starten/beenden", "Start/finish recording"),
             ),
+            (Owner::Pause, self.t("Pausieren/fortsetzen", "Pause/resume")),
             (Owner::Stop, self.t("Not-Stopp", "Emergency stop")),
         ];
         for (owner, label) in rows {

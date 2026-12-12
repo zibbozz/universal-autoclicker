@@ -33,7 +33,7 @@ fn main() {
     std::fs::write(&ico_path, ico).unwrap();
     let rc_path = out.join("app.rc");
     let escaped = ico_path.display().to_string().replace('\\', "\\\\");
-    std::fs::write(&rc_path, format!("1 ICON \"{escaped}\"\n")).unwrap();
+    std::fs::write(&rc_path, resource_script(&escaped)).unwrap();
     embed_resource::compile(&rc_path, embed_resource::NONE)
         .manifest_optional()
         .unwrap();
@@ -57,4 +57,36 @@ fn bmp(size: u32) -> Vec<u8> {
     let mask_row = size.div_ceil(32) * 4;
     out.resize(out.len() + (mask_row * size) as usize, 0);
     out
+}
+
+/// Icon and version info. Windows takes the name in notifications from the latter.
+fn resource_script(icon: &str) -> String {
+    let version = env!("CARGO_PKG_VERSION");
+    let numbers = version.replace('.', ",");
+    format!(
+        r#"1 ICON "{icon}"
+1 VERSIONINFO
+FILEVERSION {numbers},0
+PRODUCTVERSION {numbers},0
+FILEOS 0x40004
+FILETYPE 0x1
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "040904b0"
+    BEGIN
+      VALUE "FileDescription", "Universal Autoclicker"
+      VALUE "ProductName", "Universal Autoclicker"
+      VALUE "FileVersion", "{version}"
+      VALUE "ProductVersion", "{version}"
+      VALUE "OriginalFilename", "universal-autoclicker.exe"
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x409, 1200
+  END
+END
+"#
+    )
 }

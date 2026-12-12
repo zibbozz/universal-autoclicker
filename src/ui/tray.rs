@@ -4,6 +4,7 @@ use tray_icon::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu
 use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
 
 use crate::icon::{self, Mark, Style};
+use crate::win::system;
 
 /// Everything the icon and menu show. The menu is rebuilt only when this changes.
 #[derive(Debug, Clone, PartialEq)]
@@ -15,6 +16,9 @@ pub struct State {
     pub clicker_running: bool,
     pub macro_running: bool,
     pub recording: bool,
+    pub paused: bool,
+    pub pausable: bool,
+    pub pause_key: String,
     /// Id, name and hotkey label.
     pub macros: Vec<(u64, String, String)>,
     pub profiles: Vec<String>,
@@ -49,6 +53,11 @@ impl Tray {
             .build()
             .ok()?;
         Some(Self { icon, shown: None })
+    }
+
+    /// Returns false if Windows did not take the notification.
+    pub fn notify(&self, title: &str, text: &str) -> bool {
+        system::notify(self.icon.window_handle() as isize, title, text)
     }
 
     pub fn update(&mut self, state: State) {
@@ -94,6 +103,14 @@ fn menu(s: &State) -> tray_icon::menu::Result<Menu> {
         with_key(clicker, &s.toggle_key),
         s.clicker_running || !busy,
     ))?;
+    if s.pausable {
+        let pause = if s.paused {
+            t("Fortsetzen", "Resume")
+        } else {
+            t("Pausieren", "Pause")
+        };
+        menu.append(&item("pause", with_key(pause, &s.pause_key), true))?;
+    }
     if s.macro_running {
         menu.append(&item("stop", t("Makro stoppen", "Stop macro").into(), true))?;
     }

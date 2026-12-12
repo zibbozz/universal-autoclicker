@@ -9,6 +9,7 @@ use egui_phosphor::regular as icons;
 
 use super::app::{App, Editor, KeyField, PickTarget, Undo, View};
 use super::clicker::time_field;
+use super::selection;
 use super::shell::duration;
 use super::theme::{self, palette};
 use super::widgets::{self, empty_state, form_row, form_row_width, hint, segmented};
@@ -29,9 +30,10 @@ struct Row {
 }
 
 enum Edit {
-    Enable(usize, usize, bool),
-    Delete(usize, usize),
-    Duplicate(usize, usize),
+    /// Sorted item indices.
+    Enable(Vec<usize>, bool),
+    Delete(Vec<usize>),
+    Duplicate(Vec<usize>),
     /// Moves a block so that it starts before the item now at `to`.
     Move {
         from: usize,
@@ -469,6 +471,9 @@ impl App {
                 } else if locked {
                     self.t("Während des Laufs gesperrt.", "Locked while running.")
                         .to_owned()
+                } else if self.editor.selection.len() > 1 {
+                    let n = self.editor.selection.len();
+                    format!("{n} {}", self.t("ausgewählt", "selected"))
                 } else {
                     match (count, self.german) {
                         (0, _) => self.t("Keine Aktionen", "No actions").to_owned(),
@@ -810,7 +815,14 @@ impl App {
         };
         let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), height), sense);
         let running = active.is_some_and(|a| (row.start..row.start + row.len).contains(&a));
-        let selected = self.editor.selected == Some(row.start);
+        let selected = self.editor.selection.contains(row.start);
+        // Commands on a marked row act on everything that is marked.
+        let many = selected && self.editor.selection.len() > row.len;
+        let targets: Vec<usize> = if many {
+            self.editor.selection.items()
+        } else {
+            (row.start..row.start + row.len).collect()
+        };
         let hovered = ui.rect_contains_pointer(rect);
 
         if running
@@ -879,7 +891,7 @@ impl App {
                 ui.disable();
             }
             if ui.checkbox(&mut on, "").changed() {
-                edits.push(Edit::Enable(row.start, row.len, on));
+                edits.push(Edit::Enable(targets.clone(), on));
             }
         });
         x += 28.0;
@@ -900,7 +912,14 @@ impl App {
                 )
                 .on_hover_cursor(egui::CursorIcon::Grab);
             if drag.drag_started() {
-                self.editor.drag = Some((row.start, row.len));
+                // A marked block moves as a whole.
+                self.editor.drag = match self.editor.selection.block().filter(|_| many) {
+                    Some(block) => Some(block),
+                    None => {
+                        self.editor.selection.set(row.start, row.len);
+                        Some((row.start, row.len))
+                    }
+                };
             }
         }
         x += 24.0;
@@ -952,7 +971,7 @@ impl App {
         }
         x += 24.0;
 
-        let show_buttons = !locked && (hovered || selected);
+        let show_buttons = !locked && (hovered || (selected && !many));
         let mut right = rect.right() - 8.0;
         if show_buttons {
             let buttons = Rect::from_min_max(pos2(right - 60.0, y - 14.0), pos2(right, y + 14.0));
@@ -961,7 +980,7 @@ impl App {
                 if widgets::icon_button(ui, icons::TRASH, self.t("Löschen (Entf)", "Delete (Del)"))
                     .clicked()
                 {
-                    edits.push(Edit::Delete(row.start, row.len));
+                    edits.push(Edit::Delete(targets.clone()));
                 }
                 if widgets::icon_button(
                     ui,
@@ -970,7 +989,7 @@ impl App {
                 )
                 .clicked()
                 {
-                    edits.push(Edit::Duplicate(row.start, row.len));
+                    edits.push(Edit::Duplicate(targets.clone()));
                 }
             });
             right -= 68.0;
@@ -1002,8 +1021,9 @@ impl App {
             && !status.action_duration.is_zero()
             && let Some(since) = status.action_started
         {
-            let share =
-                (since.elapsed().as_secs_f32() / status.action_duration.as_secs_f32()).min(1.0);
+            let share = (status.now().saturating_duration_since(since).as_secs_f32()
+                / status.action_duration.as_secs_f32())
+            .min(1.0);
             let from = title_rect.right() + 12.0;
             let to = (value_rect.left() - 12.0).max(from);
             let line = Rect::from_min_max(pos2(from, y - 1.0), pos2(to, y + 1.0));
@@ -1014,23 +1034,35 @@ impl App {
         }
 
         if response.clicked() {
-            if selected && !row.group {
+            let modifiers = ui.input(|i| i.modifiers);
+            if modifiers.shift {
+                self.editor.selection.extend(row.start, row.len);
+                self.editor.expanded = None;
+            } else if modifiers.command {
+                self.editor.selection.toggle(row.start, row.len);
+                self.editor.expanded = None;
+            } else if self.editor.selection.is_only(row.start, row.len) && !row.group {
                 self.editor.expanded = if self.editor.expanded == Some(row.start) {
                     None
                 } else {
                     Some(row.start)
                 };
             } else {
-                self.editor.selected = Some(row.start);
+                self.editor.selection.set(row.start, row.len);
                 self.editor.expanded = None;
             }
+        }
+        // A right click on an unmarked row moves the selection there.
+        if !locked && response.secondary_clicked() && !selected {
+            self.editor.selection.set(row.start, row.len);
+            self.editor.expanded = None;
         }
         if !locked {
             let len = self.macro_ref(id).map_or(0, |m| m.actions.len());
             response.context_menu(|ui| {
                 ui.set_min_width(180.0);
                 if ui.button(self.t("Duplizieren", "Duplicate")).clicked() {
-                    edits.push(Edit::Duplicate(row.start, row.len));
+                    edits.push(Edit::Duplicate(targets.clone()));
                 }
                 let toggle = if enabled {
                     self.t("Deaktivieren", "Disable")
@@ -1038,36 +1070,33 @@ impl App {
                     self.t("Aktivieren", "Enable")
                 };
                 if ui.button(toggle).clicked() {
-                    edits.push(Edit::Enable(row.start, row.len, !enabled));
+                    edits.push(Edit::Enable(targets.clone(), !enabled));
                 }
-                if ui
-                    .add_enabled(
-                        row.start > 0,
-                        egui::Button::new(self.t("Nach oben", "Move up")),
-                    )
-                    .clicked()
-                {
+                // A marked block moves as a whole, like with Alt+arrows.
+                let (from, size) = self
+                    .editor
+                    .selection
+                    .block()
+                    .filter(|_| many)
+                    .unwrap_or((row.start, row.len));
+                let up = egui::Button::new(self.t("Nach oben", "Move up"));
+                if ui.add_enabled(from > 0, up).clicked() {
                     edits.push(Edit::Move {
-                        from: row.start,
-                        len: row.len,
-                        to: row.start - 1,
+                        from,
+                        len: size,
+                        to: from - 1,
                     });
                 }
-                if ui
-                    .add_enabled(
-                        row.start + row.len < len,
-                        egui::Button::new(self.t("Nach unten", "Move down")),
-                    )
-                    .clicked()
-                {
+                let down = egui::Button::new(self.t("Nach unten", "Move down"));
+                if ui.add_enabled(from + size < len, down).clicked() {
                     edits.push(Edit::Move {
-                        from: row.start,
-                        len: row.len,
-                        to: row.start + row.len + 1,
+                        from,
+                        len: size,
+                        to: from + size + 1,
                     });
                 }
                 if ui.button(self.t("Löschen", "Delete")).clicked() {
-                    edits.push(Edit::Delete(row.start, row.len));
+                    edits.push(Edit::Delete(targets.clone()));
                 }
             });
         }
@@ -1259,11 +1288,10 @@ impl App {
             return;
         }
         let Some(m) = self.macro_ref(id) else { return };
+        let count = m.actions.len();
         let list = rows(&m.actions, &self.editor);
-        let current = self
-            .editor
-            .selected
-            .and_then(|s| list.iter().position(|r| r.start == s));
+        let cursor = self.editor.selection.cursor();
+        let current = cursor.and_then(|c| list.iter().position(|r| r.start == c));
         let key = |mods, key| ui.input_mut(|i| i.consume_key(mods, key));
 
         if key(Modifiers::CTRL, Key::Z)
@@ -1272,74 +1300,108 @@ impl App {
             self.apply_undo(Undo::Actions(id, actions));
             return;
         }
+        if key(Modifiers::CTRL, Key::A) {
+            self.editor.selection.all(count);
+            self.editor.expanded = None;
+            return;
+        }
         let Some(index) = current else {
             if (key(Modifiers::NONE, Key::ArrowDown) || key(Modifiers::NONE, Key::ArrowUp))
                 && let Some(first) = list.first()
             {
-                self.editor.selected = Some(first.start);
+                self.editor.selection.set(first.start, first.len);
             }
             return;
         };
         let row = list[index];
-        if key(Modifiers::ALT, Key::ArrowUp) && index > 0 {
-            edits.push(Edit::Move {
-                from: row.start,
-                len: row.len,
-                to: list[index - 1].start,
-            });
-        } else if key(Modifiers::ALT, Key::ArrowDown) && index + 1 < list.len() {
+        // A block with gaps cannot be moved, so only the current row is.
+        let (from, len) = self
+            .editor
+            .selection
+            .block()
+            .unwrap_or((row.start, row.len));
+        let above = list.iter().rev().find(|r| r.start < from);
+        let below = list.iter().find(|r| r.start >= from + len);
+        let marked = self.editor.selection.items();
+        // Modified arrows come first: a plain match also accepts extra Shift or Alt.
+        if key(Modifiers::ALT, Key::ArrowUp) {
+            if let Some(above) = above {
+                edits.push(Edit::Move {
+                    from,
+                    len,
+                    to: above.start,
+                });
+            }
+        } else if key(Modifiers::ALT, Key::ArrowDown) {
+            if let Some(below) = below {
+                edits.push(Edit::Move {
+                    from,
+                    len,
+                    to: below.start + below.len,
+                });
+            }
+        } else if key(Modifiers::SHIFT, Key::ArrowUp) && index > 0 {
+            let next = list[index - 1];
+            self.editor.selection.extend(next.start, next.len);
+            self.editor.expanded = None;
+            self.editor.scroll_to = Some(next.start);
+        } else if key(Modifiers::SHIFT, Key::ArrowDown) && index + 1 < list.len() {
             let next = list[index + 1];
-            edits.push(Edit::Move {
-                from: row.start,
-                len: row.len,
-                to: next.start + next.len,
-            });
+            self.editor.selection.extend(next.start, next.len);
+            self.editor.expanded = None;
+            self.editor.scroll_to = Some(next.start);
         } else if key(Modifiers::NONE, Key::ArrowUp) && index > 0 {
-            self.editor.selected = Some(list[index - 1].start);
-            self.editor.scroll_to = self.editor.selected;
+            let next = list[index - 1];
+            self.editor.selection.set(next.start, next.len);
+            self.editor.scroll_to = Some(next.start);
         } else if key(Modifiers::NONE, Key::ArrowDown) && index + 1 < list.len() {
-            self.editor.selected = Some(list[index + 1].start);
-            self.editor.scroll_to = self.editor.selected;
+            let next = list[index + 1];
+            self.editor.selection.set(next.start, next.len);
+            self.editor.scroll_to = Some(next.start);
         } else if key(Modifiers::NONE, Key::Delete) {
-            edits.push(Edit::Delete(row.start, row.len));
+            edits.push(Edit::Delete(marked));
         } else if key(Modifiers::CTRL, Key::D) {
-            edits.push(Edit::Duplicate(row.start, row.len));
-        } else if key(Modifiers::NONE, Key::Enter) && !row.group {
+            edits.push(Edit::Duplicate(marked));
+        } else if key(Modifiers::NONE, Key::Enter) && !row.group && marked.len() == 1 {
             self.editor.expanded = Some(row.start);
         } else if key(Modifiers::NONE, Key::Space)
             && let Some(m) = self.macro_ref(id)
         {
-            edits.push(Edit::Enable(
-                row.start,
-                row.len,
-                !m.actions[row.start].enabled,
-            ));
+            let on = !m.actions[row.start].enabled;
+            edits.push(Edit::Enable(marked, on));
         }
     }
 
     fn apply_edits(&mut self, id: u64, edits: Vec<Edit>) {
         for edit in edits {
             self.remember(id);
-            let selected = self.editor.selected;
+            let behind = self.editor.selection.items().last().copied();
             let german = self.german;
             let Some(m) = self.settings.macros.iter_mut().find(|m| m.id == id) else {
                 return;
             };
             let in_range = |start: usize, len: usize| start + len <= m.actions.len();
             match edit {
-                Edit::Enable(start, len, on) if in_range(start, len) => {
-                    m.actions[start..start + len]
-                        .iter_mut()
-                        .for_each(|a| a.enabled = on);
+                Edit::Enable(items, on) => {
+                    for i in items {
+                        if let Some(a) = m.actions.get_mut(i) {
+                            a.enabled = on;
+                        }
+                    }
                 }
-                Edit::Delete(start, len) if in_range(start, len) => {
+                Edit::Delete(items) if !items.is_empty() => {
                     let old = m.actions.clone();
-                    m.actions.drain(start..start + len);
-                    self.editor.selected =
-                        (!m.actions.is_empty()).then(|| start.min(m.actions.len() - 1));
+                    let first = items[0];
+                    selection::remove(&mut m.actions, &items);
+                    let n = old.len() - m.actions.len();
+                    if m.actions.is_empty() {
+                        self.editor.selection.clear();
+                    } else {
+                        self.editor.selection.set(first.min(m.actions.len() - 1), 1);
+                    }
                     self.editor.expanded = None;
                     self.editor.open_groups.clear();
-                    let text = match (len, german) {
+                    let text = match (n, german) {
                         (1, true) => "Aktion gelöscht".to_owned(),
                         (1, false) => "Action deleted".to_owned(),
                         (n, true) => format!("{n} Aktionen gelöscht"),
@@ -1347,16 +1409,18 @@ impl App {
                     };
                     self.show_toast(text, Some(Undo::Actions(id, old)));
                 }
-                Edit::Duplicate(start, len) if in_range(start, len) => {
-                    let block = m.actions[start..start + len].to_vec();
-                    m.actions.splice(start + len..start + len, block);
-                    self.editor.selected = Some(start + len);
+                Edit::Duplicate(items) if !items.is_empty() => {
+                    let before = m.actions.len();
+                    let at = selection::duplicate(&mut m.actions, &items);
+                    let n = m.actions.len() - before;
+                    self.editor.selection.set(at, n);
                     self.editor.expanded = None;
-                    self.editor.flash = Some((start + len, len, Instant::now()));
+                    self.editor.open_groups.clear();
+                    self.editor.flash = Some((at, n, Instant::now()));
                 }
                 Edit::Move { from, len, to } if in_range(from, len) && to <= m.actions.len() => {
                     let new = move_block(&mut m.actions, from, len, to);
-                    self.editor.selected = Some(new);
+                    self.editor.selection.set(new, len);
                     self.editor.expanded = None;
                     self.editor.open_groups.clear();
                 }
@@ -1364,9 +1428,9 @@ impl App {
                     if let ActionKind::Move { to, .. } = &mut kind {
                         *to = input::cursor_pos();
                     }
-                    let at = selected.map_or(m.actions.len(), |s| (s + 1).min(m.actions.len()));
+                    let at = behind.map_or(m.actions.len(), |s| (s + 1).min(m.actions.len()));
                     m.actions.insert(at, Action::new(kind));
-                    self.editor.selected = Some(at);
+                    self.editor.selection.set(at, 1);
                     self.editor.expanded = Some(at);
                     self.editor.scroll_to = Some(at);
                     self.editor.flash = Some((at, 1, Instant::now()));

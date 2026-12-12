@@ -22,6 +22,10 @@ Get-FileHash .\universal-autoclicker.exe -Algorithm SHA256
 - **Klicker:** Maustasten oder eine Taste, einfach oder doppelt, Intervall mit
   Zufallsanteil, feste Positionen oder Mauszeiger, Vorlauf, Stopp nach Anzahl
   oder Dauer, mehrere Profile.
+- **Positionen wählen:** abgedunkelter Bildschirm mit Fadenkreuz, Lupe und den
+  vorhandenen Positionen. `Umschalt`+Klick nimmt mehrere nacheinander auf,
+  Pfeiltasten verschieben den Zeiger um 1 px (mit `Umschalt` um 10 px).
+- **Pause:** Läufe lassen sich anhalten und fortsetzen.
 - **Makros:** Aktionsliste mit Mausklick, Mausbewegung, Scrollen, Taste, Text und
   Warten. Die laufende Aktion ist hervorgehoben. Wiederholungen und Tempo sind
   einstellbar.
@@ -29,6 +33,7 @@ Get-FileHash .\universal-autoclicker.exe -Algorithm SHA256
   Mausbewegung.
 - **Globale Hotkeys**, auch für jedes Makro.
 - **Infobereich:** Beim Schließen läuft das Programm dort weiter (abschaltbar).
+  Beim ersten Mal weist Windows darauf hin.
 - **Immer im Vordergrund:** unter Einstellungen → Fenster.
 
 ## Hotkeys
@@ -36,10 +41,11 @@ Get-FileHash .\universal-autoclicker.exe -Algorithm SHA256
 | Taste | Wirkung |
 |---|---|
 | `F6` | Klicker starten und stoppen |
+| `F7` | Lauf pausieren und fortsetzen |
 | `F9` | Aufnahme starten und beenden |
 | `Strg`+`Alt`+`Esc` | Not-Stopp: beendet sofort alles |
 
-Alle drei lassen sich in den Einstellungen ändern.
+Alle vier lassen sich in den Einstellungen ändern.
 
 Im Fenster:
 
@@ -50,6 +56,8 @@ Im Fenster:
 | `Strg`+`R` | Aufnehmen |
 | `Entf`, `Strg`+`D`, `Strg`+`Z` | Aktion löschen, duplizieren, rückgängig |
 | `Alt`+`↑` / `Alt`+`↓` | Aktion verschieben |
+| `Strg`+Klick, `Umschalt`+Klick | Mehrere Aktionen oder Positionen auswählen |
+| `Umschalt`+`↑` / `↓`, `Strg`+`A` | Auswahl erweitern, alles auswählen |
 | `Enter`, `Leertaste`, `F2` | Aktion bearbeiten, ein- oder ausschalten, Makro umbenennen |
 
 ## Gut zu wissen

@@ -10,7 +10,7 @@ use egui_phosphor::regular as icons;
 
 use super::app::{App, Blocked, Capture, KeyField, PickTarget, View};
 use super::theme::{self, Palette, palette};
-use super::widgets::{self, Transport};
+use super::widgets::{self, Secondary, Transport};
 use crate::engine::{JobId, Status};
 use crate::hotkeys;
 use crate::model::{Limit, PressMode, Target};
@@ -21,6 +21,7 @@ enum Head {
     Idle,
     Countdown,
     Running(JobId),
+    Paused(JobId),
     Recording,
     Picking,
 }
@@ -86,6 +87,7 @@ impl App {
             Head::Idle | Head::Picking => None,
             Head::Countdown => Some(self.t("Startet", "Starting")),
             Head::Running(_) => Some(self.t("Läuft", "Running")),
+            Head::Paused(_) => Some(self.t("Pausiert", "Paused")),
             Head::Recording => Some(self.t("Nimmt auf", "Recording")),
         };
         let title = match state {
@@ -138,6 +140,8 @@ impl App {
                 self.stop_run();
             } else if self.editor.expanded.is_some() && matches!(self.view, View::Editor(_)) {
                 self.editor.expanded = None;
+            } else if self.editor.selection.len() > 1 && matches!(self.view, View::Editor(_)) {
+                self.editor.selection.clear();
             } else {
                 self.back();
             }
@@ -160,6 +164,7 @@ impl App {
         }
         match self.running {
             Some(_) if self.status().starts_at.is_some() => Head::Countdown,
+            Some(job) if self.paused => Head::Paused(job),
             Some(job) => Head::Running(job),
             None => Head::Idle,
         }
@@ -277,7 +282,10 @@ impl App {
                 tint("rec", state == Head::Recording),
             ),
             p.amber_tint,
-            tint("wait", matches!(state, Head::Countdown | Head::Picking)),
+            tint(
+                "wait",
+                matches!(state, Head::Countdown | Head::Picking | Head::Paused(_)),
+            ),
         );
         ui.painter().rect_filled(rect, 0.0, fill);
         ui.painter().hline(
@@ -293,11 +301,17 @@ impl App {
             pos2(rect.right() - 16.0 - 132.0, rect.center().y - 20.0),
             vec2(132.0, 40.0),
         );
-        // Text must not run into the button.
-        let painter = ui.painter_at(Rect::from_min_max(
-            rect.min,
-            pos2(button.left() - 8.0, rect.bottom()),
-        ));
+        let secondary = match state {
+            Head::Running(_) if self.pausable() => {
+                Some((Secondary::Pause, self.t("Pausieren", "Pause")))
+            }
+            Head::Paused(_) => Some((Secondary::Stop, self.t("Stoppen", "Stop"))),
+            _ => None,
+        };
+        let side = Rect::from_min_size(pos2(button.left() - 48.0, button.top()), vec2(40.0, 40.0));
+        // Text must not run into the buttons.
+        let text_end = secondary.map_or(button.left(), |_| side.left()) - 8.0;
+        let painter = ui.painter_at(Rect::from_min_max(rect.min, pos2(text_end, rect.bottom())));
         let text = |x: f32, y: f32, value: &str, font: egui::FontId, color: Color32| {
             painter.text(pos2(x, y), Align2::LEFT_CENTER, value, font, color)
         };
@@ -383,7 +397,7 @@ impl App {
                     theme::semibold(13.0),
                     p.accent,
                 );
-                let elapsed = status.started.map_or(0, |s| s.elapsed().as_secs());
+                let elapsed = status.elapsed().as_secs();
                 let end = text(
                     end.right() + 8.0,
                     line1,
@@ -404,6 +418,39 @@ impl App {
                     job,
                 );
                 transport = Some((Transport::Stop, self.t("Stoppen", "Stop"), true));
+            }
+            Head::Paused(job) => {
+                for dx in [2.0, 8.0] {
+                    let bar = Rect::from_center_size(pos2(left + dx, line1), vec2(3.0, 11.0));
+                    painter.rect_filled(bar, 1.0, p.amber);
+                }
+                let end = text(
+                    left + 18.0,
+                    line1,
+                    self.t("Pausiert", "Paused"),
+                    theme::semibold(13.0),
+                    p.amber,
+                );
+                let end = text(
+                    end.right() + 8.0,
+                    line1,
+                    &clock(status.elapsed().as_secs()),
+                    theme::mono(12.0),
+                    p.muted,
+                );
+                self.head_counts(
+                    ui,
+                    &text,
+                    &painter,
+                    p,
+                    left,
+                    line1,
+                    line2,
+                    end.right(),
+                    &status,
+                    job,
+                );
+                transport = Some((Transport::Start, self.t("Fortsetzen", "Resume"), true));
             }
             Head::Recording => {
                 let Some(recording) = self.recording() else {
@@ -469,7 +516,7 @@ impl App {
                 let pos = input::cursor_pos();
                 let coords = format!("X {}  Y {}", pos.x, pos.y);
                 let end = text(left, line2, &coords, theme::mono_medium(20.0), p.text);
-                let hint = self.t("Klicken · Esc bricht ab", "Click · Esc cancels");
+                let hint = self.t("Klicken · Esc beendet", "Click · Esc finishes");
                 painter.text(
                     pos2(end.right() + 16.0, line2),
                     Align2::LEFT_CENTER,
@@ -492,7 +539,20 @@ impl App {
                 match state {
                     Head::Idle => self.start(&ctx, self.target),
                     Head::Recording => self.finish_recording(),
+                    Head::Paused(_) => self.toggle_pause(),
                     _ => self.stop_run(),
+                }
+            }
+        }
+
+        if let Some((kind, label)) = secondary {
+            let clicked = widgets::at(ui, side, Layout::left_to_right(Align::Center), |ui| {
+                widgets::secondary_button(ui, side, kind, label).clicked()
+            });
+            if clicked {
+                match kind {
+                    Secondary::Pause => self.toggle_pause(),
+                    Secondary::Stop => self.stop_run(),
                 }
             }
         }
@@ -506,7 +566,12 @@ impl App {
             ui.painter().rect_filled(line, 0.0, p.border);
             let mut done = line;
             done.set_width(line.width() * share.clamp(0.0, 1.0));
-            ui.painter().rect_filled(done, 0.0, p.accent);
+            let color = if matches!(state, Head::Paused(_)) {
+                p.amber
+            } else {
+                p.accent
+            };
+            ui.painter().rect_filled(done, 0.0, color);
         }
     }
 
@@ -572,7 +637,7 @@ impl App {
         let _ = (ui, painter);
         match job {
             JobId::Clicker => {
-                if status.blocked {
+                if status.blocked && !self.paused {
                     let hint = self.t(
                         "Wartet: Mauszeiger über diesem Fenster",
                         "Waiting: pointer is over this window",
@@ -603,8 +668,7 @@ impl App {
                     Limit::None => return,
                     Limit::Count(n) => format!("{} {}", self.t("von", "of"), group(n, self.german)),
                     Limit::Seconds(s) => {
-                        let rest =
-                            s.saturating_sub(status.started.map_or(0, |t| t.elapsed().as_secs()));
+                        let rest = s.saturating_sub(status.elapsed().as_secs());
                         if self.german {
                             format!("noch {}", clock(rest))
                         } else {
@@ -646,19 +710,17 @@ impl App {
 
     fn progress(&self, state: Head, status: &Status) -> Option<f32> {
         match state {
-            Head::Running(JobId::Clicker) => {
+            Head::Running(JobId::Clicker) | Head::Paused(JobId::Clicker) => {
                 match self.settings.profiles[self.settings.active_profile]
                     .clicker
                     .limit
                 {
                     Limit::None => None,
                     Limit::Count(n) => Some(status.clicks as f32 / n.max(1) as f32),
-                    Limit::Seconds(s) => status
-                        .started
-                        .map(|t| t.elapsed().as_secs_f32() / s.max(1) as f32),
+                    Limit::Seconds(s) => Some(status.elapsed().as_secs_f32() / s.max(1) as f32),
                 }
             }
-            Head::Running(JobId::Macro(id)) => {
+            Head::Running(JobId::Macro(id)) | Head::Paused(JobId::Macro(id)) => {
                 let total = self.macro_ref(id)?.actions.len();
                 Some(status.action.map_or(0, |a| a + 1) as f32 / total.max(1) as f32)
             }
@@ -743,18 +805,28 @@ impl App {
                 ),
                 estop,
             ],
-            Head::Countdown | Head::Running(JobId::Clicker) => vec![
-                (
-                    key(&self.settings.hotkeys.toggle),
-                    self.t("Stoppen", "Stop"),
-                ),
-                estop,
-            ],
-            Head::Running(JobId::Macro(id)) => vec![
-                (
-                    self.macro_ref(id)
+            Head::Running(job) | Head::Paused(job) => {
+                let stop_key = match job {
+                    JobId::Clicker => key(&self.settings.hotkeys.toggle),
+                    JobId::Macro(id) => self
+                        .macro_ref(id)
                         .and_then(|m| m.hotkey.as_deref())
                         .and_then(key),
+                };
+                let pause = if self.paused {
+                    self.t("Fortsetzen", "Resume")
+                } else {
+                    self.t("Pause", "Pause")
+                };
+                vec![
+                    (key(&self.settings.hotkeys.pause), pause),
+                    (stop_key, self.t("Stoppen", "Stop")),
+                    estop,
+                ]
+            }
+            Head::Countdown => vec![
+                (
+                    key(&self.settings.hotkeys.toggle),
                     self.t("Stoppen", "Stop"),
                 ),
                 estop,
@@ -766,7 +838,20 @@ impl App {
                 ),
                 estop,
             ],
-            Head::Picking => vec![(Some("Esc".to_owned()), self.t("Abbrechen", "Cancel"))],
+            Head::Picking => {
+                let mut pairs = vec![(Some("Esc".to_owned()), self.t("Beenden", "Finish"))];
+                if matches!(
+                    self.capture,
+                    Some(Capture::Pick {
+                        target: PickTarget::NewPosition,
+                        ..
+                    })
+                ) {
+                    let shift = self.t("Umschalt", "Shift").to_owned();
+                    pairs.push((Some(shift), self.t("+ Klick: weitere", "+ click: more")));
+                }
+                pairs
+            }
         };
         let refused = self.hotkeys.refused().len();
 
@@ -890,7 +975,7 @@ impl App {
                             Blocked::Incomplete { first, .. } => {
                                 if let Some(id) = target {
                                     self.set_view(View::Editor(id));
-                                    self.editor.selected = Some(first);
+                                    self.editor.selection.set(first, 1);
                                     self.editor.expanded = Some(first);
                                     self.editor.scroll_to = Some(first);
                                 }
