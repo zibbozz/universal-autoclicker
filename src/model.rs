@@ -1,0 +1,284 @@
+//! Persisted data model: settings, clicker profiles and macros.
+
+use serde::{Deserialize, Serialize};
+
+pub const MIN_INTERVAL_MS: u64 = 1;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MouseButton {
+    Left,
+    Right,
+    Middle,
+    X1,
+    X2,
+}
+
+/// A keyboard key identified by virtual key and scan code, plus modifiers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct KeyStroke {
+    pub vk: u16,
+    pub scan: u16,
+    pub extended: bool,
+    pub ctrl: bool,
+    pub shift: bool,
+    pub alt: bool,
+    pub win: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Point {
+    pub x: i32,
+    pub y: i32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PressMode {
+    Click,
+    Double,
+    Down,
+    Up,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Target {
+    Mouse(MouseButton),
+    Key(KeyStroke),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Limit {
+    None,
+    Count(u64),
+    Seconds(u64),
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ClickerConfig {
+    pub target: Target,
+    pub double: bool,
+    pub interval_ms: u64,
+    pub jitter_ms: u64,
+    pub use_positions: bool,
+    pub positions: Vec<Point>,
+    pub limit: Limit,
+    pub start_delay_ms: u64,
+}
+
+impl Default for ClickerConfig {
+    fn default() -> Self {
+        Self {
+            target: Target::Mouse(MouseButton::Left),
+            double: false,
+            interval_ms: 100,
+            jitter_ms: 0,
+            use_positions: false,
+            positions: Vec::new(),
+            limit: Limit::None,
+            start_delay_ms: 0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum ActionKind {
+    Click {
+        button: MouseButton,
+        mode: PressMode,
+        /// `None` clicks at the current cursor position.
+        pos: Option<Point>,
+    },
+    Key {
+        key: KeyStroke,
+        mode: PressMode,
+    },
+    Wait {
+        ms: u64,
+        jitter_ms: u64,
+    },
+    Move {
+        to: Point,
+        duration_ms: u64,
+    },
+    /// Wheel notches. Positive is up / right.
+    Scroll {
+        vertical: i32,
+        horizontal: i32,
+    },
+    Text {
+        text: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Action {
+    pub enabled: bool,
+    pub kind: ActionKind,
+}
+
+impl Action {
+    pub fn new(kind: ActionKind) -> Self {
+        Self { enabled: true, kind }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Macro {
+    pub id: u64,
+    pub name: String,
+    pub actions: Vec<Action>,
+    /// 0 repeats until stopped.
+    pub repeat: u32,
+    /// Playback speed factor. Wait and move durations are divided by it.
+    pub speed: f32,
+    /// Global shortcut in `global_hotkey` syntax, e.g. `control+alt+Digit1`.
+    pub hotkey: Option<String>,
+}
+
+impl Default for Macro {
+    fn default() -> Self {
+        Self {
+            id: 0,
+            name: String::new(),
+            actions: Vec::new(),
+            repeat: 1,
+            speed: 1.0,
+            hotkey: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Profile {
+    pub name: String,
+    pub clicker: ClickerConfig,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum Language {
+    #[default]
+    System,
+    German,
+    English,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ThemeChoice {
+    #[default]
+    System,
+    Dark,
+    Light,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Hotkeys {
+    pub toggle: String,
+    pub record: String,
+    pub stop: String,
+}
+
+impl Default for Hotkeys {
+    fn default() -> Self {
+        Self {
+            toggle: "F6".into(),
+            record: "F9".into(),
+            stop: "control+shift+F12".into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    pub language: Language,
+    pub theme: ThemeChoice,
+    pub hotkeys: Hotkeys,
+    pub record_mouse_path: bool,
+    pub close_to_tray: bool,
+    pub profiles: Vec<Profile>,
+    pub active_profile: usize,
+    pub macros: Vec<Macro>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            language: Language::default(),
+            theme: ThemeChoice::default(),
+            hotkeys: Hotkeys::default(),
+            record_mouse_path: false,
+            close_to_tray: true,
+            profiles: vec![Profile {
+                name: "Standard".into(),
+                clicker: ClickerConfig::default(),
+            }],
+            active_profile: 0,
+            macros: Vec::new(),
+        }
+    }
+}
+
+impl Settings {
+    /// Repairs values a hand-edited config file could break.
+    pub fn normalize(&mut self) {
+        if self.profiles.is_empty() {
+            self.profiles = Self::default().profiles;
+        }
+        self.active_profile = self.active_profile.min(self.profiles.len() - 1);
+        for profile in &mut self.profiles {
+            profile.clicker.interval_ms = profile.clicker.interval_ms.max(MIN_INTERVAL_MS);
+        }
+        let mut seen = std::collections::HashSet::new();
+        let mut next = self.macros.iter().map(|m| m.id).max().unwrap_or(0) + 1;
+        for m in &mut self.macros {
+            if !seen.insert(m.id) {
+                m.id = next;
+                seen.insert(next);
+                next += 1;
+            }
+            if !m.speed.is_finite() || m.speed <= 0.0 {
+                m.speed = 1.0;
+            }
+            m.speed = m.speed.clamp(0.1, 10.0);
+        }
+    }
+
+    pub fn next_macro_id(&self) -> u64 {
+        self.macros.iter().map(|m| m.id).max().unwrap_or(0) + 1
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalize_repairs_broken_config() {
+        let mut s: Settings = serde_json::from_str(
+            r#"{"profiles":[],"active_profile":7,
+                "macros":[{"id":1,"speed":0.0},{"id":1,"speed":99.0}]}"#,
+        )
+        .unwrap();
+        s.normalize();
+        assert_eq!(s.profiles.len(), 1);
+        assert_eq!(s.active_profile, 0);
+        assert_ne!(s.macros[0].id, s.macros[1].id);
+        assert_eq!(s.macros[0].speed, 1.0);
+        assert_eq!(s.macros[1].speed, 10.0);
+    }
+
+    #[test]
+    fn settings_round_trip() {
+        let mut s = Settings::default();
+        s.macros.push(Macro {
+            id: 1,
+            actions: vec![Action::new(ActionKind::Text { text: "ä\n".into() })],
+            ..Macro::default()
+        });
+        let json = serde_json::to_string(&s).unwrap();
+        assert_eq!(serde_json::from_str::<Settings>(&json).unwrap(), s);
+    }
+}
